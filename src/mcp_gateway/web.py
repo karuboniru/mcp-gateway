@@ -150,6 +150,8 @@ def build_auth_router() -> APIRouter:
             )
         except Exception as exc:  # AuthorizeError or expired txn
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if body.approve:
+            await get_state(request).tool_changes.refresh()
         return {"redirect_to": redirect_to}
 
     def resolve_client(request: Request, grant: str) -> tuple[str, str]:
@@ -180,6 +182,7 @@ def build_auth_router() -> APIRouter:
             get_state(request).approvals.prune((user, client_id))
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        await get_state(request).tool_changes.refresh()
         return {"ok": True}
 
     @router.post("/backends/{name}/disconnect")
@@ -192,6 +195,7 @@ def build_auth_router() -> APIRouter:
         logger.info("User %r requested disconnect of backend %r", user, name)
         state.approvals.invalidate(name)
         manager.disconnect(name)
+        await state.tool_changes.refresh(name)
         return {"ok": True}
 
     @router.post("/backends/{name}/test-connection")
@@ -283,6 +287,7 @@ def build_oauth_router() -> APIRouter:
         result = await manager.wait_connect_result(backend)
         if result:
             return RedirectResponse(f"/ui/backends?error={quote(result)}")
+        await get_state(request).tool_changes.refresh(backend)
         return RedirectResponse(f"/ui/backends?connected={quote(backend)}")
 
     return router

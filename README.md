@@ -242,8 +242,12 @@ OAuth client ID. Devices that share both identifiers share the selection.
 To change access later, ask your agent to call `gateway_manage_backends` and
 show you the returned link. Open it within 15 minutes, sign in as the same user,
 and save your changes. The tool only generates a link. The next MCP request
-uses the new selection, including calls to previously listed tools. Refresh the
-client's tool list if it still displays old entries.
+uses the new selection, including calls to previously listed tools. The gateway
+sends `notifications/tools/list_changed` to affected clients on open handshake
+streams or via `subscriptions/listen` on the 2026-07-28 protocol. Delivery is
+best effort. Clients that cache tools must request `tools/list` again. With
+Codex CLI 0.177.4, start with `codex --enable mcp_tool_list_changed` to enable
+automatic refresh. Reconnect if your client misses an update.
 
 Saved selections exclude newly configured backends until you add them. Existing
 clients upgraded from a version without selections retain access to enabled

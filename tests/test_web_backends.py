@@ -1,5 +1,6 @@
 """Browser-managed backends and their effect on active MCP clients."""
 
+import asyncio
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -7,6 +8,7 @@ import pytest
 from fastmcp import Client, FastMCP
 from fastmcp.client.transports import StreamableHttpTransport
 from fastmcp.exceptions import ToolError
+from mcp.shared.subscriptions import ToolsListChanged
 
 from mcp_gateway.app import create_app
 from tests.conftest import free_port, gateway_config, obtain_tokens, register_client
@@ -202,14 +204,19 @@ async def test_live_backend_changes_apply_to_client_access(run_server, gateway):
             )
             assert (await client.call_tool(tool, {})).content[0].text == second_label
 
-            assert_ok(await http.patch(path, json={"enabled": False}))
-            assert tool not in {item.name for item in await client.list_tools()}
-            with pytest.raises(ToolError, match="Unknown tool"):
-                await client.call_tool(tool, {})
-            assert_ok(await http.patch(path, json={"enabled": True}))
-            assert (await client.call_tool(tool, {})).content[0].text == second_label
+            async with client.listen(tools_list_changed=True) as subscription:
+                events = aiter(subscription)
+                assert_ok(await http.patch(path, json={"enabled": False}))
+                assert isinstance(await asyncio.wait_for(anext(events), 5), ToolsListChanged)
+                assert tool not in {item.name for item in await client.list_tools()}
+                with pytest.raises(ToolError, match="Unknown tool"):
+                    await client.call_tool(tool, {})
+                assert_ok(await http.patch(path, json={"enabled": True}))
+                assert isinstance(await asyncio.wait_for(anext(events), 5), ToolsListChanged)
+                assert (await client.call_tool(tool, {})).content[0].text == second_label
 
-            assert_ok(await http.delete(path))
+                assert_ok(await http.delete(path))
+                assert isinstance(await asyncio.wait_for(anext(events), 5), ToolsListChanged)
             assert "live" not in await backend_list(http)
             assert_ok(await http.post(BACKENDS, json=body))
             assert tool not in {item.name for item in await client.list_tools()}

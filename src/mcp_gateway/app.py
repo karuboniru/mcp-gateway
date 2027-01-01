@@ -131,6 +131,7 @@ def create_app(config: GatewayConfig | str) -> FastAPI:
     # type-checked and IDE-navigable instead of resolving to Any.
     app.state = GatewayState()
     app.state.approvals = mcp.approvals
+    app.state.tool_changes = mcp.tool_changes
     app.state.config = config
     app.state.storage = storage
     app.state.oauth_provider = provider

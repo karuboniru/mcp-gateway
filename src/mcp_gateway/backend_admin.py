@@ -138,7 +138,7 @@ class BackendAdmin:
             raise HTTPException(409, "Edit this backend in the YAML configuration")
         return self.state.config.backends[name]
 
-    def apply(self, name: str, backend: BackendConfig | None) -> dict:
+    async def apply(self, name: str, backend: BackendConfig | None) -> dict:
         # No await between staging, committing and swapping the mount. All web
         # edits execute on the single ASGI event loop.
         state = self.state
@@ -184,6 +184,7 @@ class BackendAdmin:
             state.backend_clients[name] = client
         else:
             state.backend_clients.pop(name, None)
+        await state.tool_changes.refresh(name)
         return {"ok": True}
 
 
@@ -211,7 +212,7 @@ def build_backend_router() -> APIRouter:
             raise HTTPException(400, "Use a unique backend name outside the gateway namespace")
         if name in registry.state.config.backends:
             raise HTTPException(409, "Backend name already exists")
-        return registry.apply(name, _parse(body, None))
+        return await registry.apply(name, _parse(body, None))
 
     @router.put("/{name}")
     async def edit(name: str, request: Request, body: dict):
@@ -219,18 +220,18 @@ def build_backend_router() -> APIRouter:
         old = registry.existing(name)
         if body.get("name", name) != name:
             raise HTTPException(400, "The backend name cannot be changed")
-        return registry.apply(name, _parse(body, old))
+        return await registry.apply(name, _parse(body, old))
 
     @router.patch("/{name}")
     async def toggle(name: str, request: Request, body: Toggle):
         registry = admin(request)
         old = registry.existing(name)
-        return registry.apply(name, old.model_copy(update={"enabled": body.enabled}))
+        return await registry.apply(name, old.model_copy(update={"enabled": body.enabled}))
 
     @router.delete("/{name}")
     async def delete(name: str, request: Request):
         registry = admin(request)
         registry.existing(name)
-        return registry.apply(name, None)
+        return await registry.apply(name, None)
 
     return router

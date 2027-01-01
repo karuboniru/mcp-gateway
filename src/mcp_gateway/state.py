@@ -23,6 +23,7 @@ if TYPE_CHECKING:
     from mcp_gateway.oauth_server import GatewayOAuthProvider
     from mcp_gateway.ratelimit import RateLimiter
     from mcp_gateway.storage import Storage
+    from mcp_gateway.tool_changes import ToolChanges
     from mcp_gateway.upstream import BackendManager
     from mcp_gateway.users import SessionManager
 
@@ -31,6 +32,7 @@ class GatewayState(State):
     """Attributes stored on ``app.state`` by :func:`mcp_gateway.app.create_app`."""
 
     approvals: Approvals
+    tool_changes: ToolChanges
     config: GatewayConfig
     storage: Storage
     oauth_provider: GatewayOAuthProvider

@@ -32,6 +32,7 @@ from mcp_gateway.approvals import Approvals
 from mcp_gateway.config import GatewayConfig
 from mcp_gateway.diagnostics import strip_query
 from mcp_gateway.oauth_server import GatewayOAuthProvider
+from mcp_gateway.tool_changes import ToolChanges
 from mcp_gateway.upstream import BackendManager, NoForwardStreamableHttpTransport
 from mcp_gateway.web import STATIC_DIR
 
@@ -109,6 +110,8 @@ class _GatewayServer(FastMCP):
         self._policy = auth
         self._mounts: dict[Provider, str] = {}
         super().__init__(auth=auth, **kwargs)
+        self.tool_changes = ToolChanges(auth.allowed_backends, _caller)
+        self.tool_changes.install(self._mcp_server)
 
     @property
     def providers(self) -> list[Provider]:
@@ -237,6 +240,11 @@ class BackendInstructionsMiddleware(Middleware):
         result = await call_next(context)
         if result is None:
             return None
+        request = fastmcp_request_ctx.get()
+        if request is not None:
+            # SDK 2.x creates a ServerSession per request. Only its underlying
+            # Connection owns the standalone stream after initialize returns.
+            self._server.tool_changes.register(request.session._connection)
         return result.model_copy(update={"instructions": await self._merged(result.instructions)})
 
     async def on_discover(self, context, call_next):

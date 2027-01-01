@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+from contextlib import nullcontext
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -12,6 +14,8 @@ from fastmcp.exceptions import ToolError
 from fastmcp.skills import Skill, SkillsClientExtension
 from fastmcp.skills.provider import SkillCatalogProvider
 from mcp.shared.exceptions import MCPError
+from mcp.shared.subscriptions import ToolsListChanged
+from mcp_types import ServerNotification, ToolListChangedNotification
 
 from mcp_gateway.app import create_app
 from tests.conftest import free_port, gateway_config, obtain_tokens, register_client
@@ -71,18 +75,30 @@ async def test_backend_access_changes_during_an_mcp_connection(run_server, mode)
         client_id = await register_client(http, base)
         tokens = await obtain_tokens(http, base, client_id)
         cookies = http.cookies
+
+    tools_changed = asyncio.Event()
+
+    async def on_message(message: ServerNotification | Exception) -> None:
+        if isinstance(message, ToolListChangedNotification):
+            tools_changed.set()
+
     client = Client(
         StreamableHttpTransport(
             f"{base}/mcp", headers={"Authorization": f"Bearer {tokens['access_token']}"}
         ),
         mode=mode,
         extensions=[SkillsClientExtension()] if mode == "auto" else [],
+        message_handler=on_message,
     )
     skill = "skill://teams_ops/guide/SKILL.md"
     management_tools = {"gateway_approval_result", "gateway_status", "gateway_manage_backends"}
     storage = app.state.storage
     storage.set_allowed_backends("admin", client_id, ["teams_ops"])
     async with client:
+        if mode == "legacy":
+            assert client.initialize_result is not None
+            tools = client.initialize_result.capabilities.tools
+            assert tools is not None and tools.list_changed is True
         assert "Instructions for teams_ops." in client.instructions
         assert "Instructions for teams." not in client.instructions
         assert {t.name for t in await client.list_tools()} == management_tools | {
@@ -100,11 +116,19 @@ async def test_backend_access_changes_during_an_mcp_connection(run_server, mode)
 
         link = (await client.call_tool("gateway_manage_backends", {})).content[0].text
         grant = parse_qs(urlsplit(link).query)["grant"][0]
-        async with httpx.AsyncClient(base_url=base, cookies=cookies) as browser:
-            response = await browser.post(
-                "/auth/api/client", json={"grant": grant, "selected_backends": ["teams"]}
-            )
-            assert response.status_code == 200
+        assert not tools_changed.is_set()
+        stream = client.listen(tools_list_changed=True) if mode == "auto" else nullcontext()
+        async with stream as subscription:
+            async with httpx.AsyncClient(base_url=base, cookies=cookies) as browser:
+                response = await browser.post(
+                    "/auth/api/client", json={"grant": grant, "selected_backends": ["teams"]}
+                )
+                assert response.status_code == 200
+            if mode == "legacy":
+                await asyncio.wait_for(tools_changed.wait(), timeout=5)
+            else:
+                event = await asyncio.wait_for(anext(aiter(subscription)), timeout=5)
+                assert isinstance(event, ToolsListChanged)
         previous_requests = len(private_requests)
         # These direct operations reuse known identifiers and warmed metadata.
         with pytest.raises(ToolError, match="Unknown tool"):
