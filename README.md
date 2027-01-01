@@ -81,7 +81,7 @@ building from source is only needed if you want to change the code.
   protocol on both legs (handshake-only backends contribute no skills), skills with a
   `"dynamic"` file list are skipped, and unlike tool lists the result is not cached:
   each `skills/list` asks every selected backend, and an unreachable one is skipped
-- Built-in `gateway_status` and `gateway_manage_backends` tools
+- Built-in `gateway_status`, `gateway_manage_backends` and `gateway_approval_result` tools
 
 ## Quick start
 
@@ -197,6 +197,40 @@ Add `https://mcp.example.com/mcp` as a custom connector. The browser redirect to
 > lists no tools until **Refresh tool list** is clicked. Run a current image; in the
 > logs, `POST /mcp … 400` from Claude's addresses with no `Created new transport`
 > line just before it is the signature.
+
+### Respond to a tool approval
+
+For tool calls, the gateway advertises `elicitation.form` to upstream servers.
+Clients supporting forms can answer in their own UI. The gateway handles
+both `elicitation/create` on a live session and the `input_required` result
+with `inputResponses` and `requestState` on the 2026-07-28 protocol.
+
+When the calling client cannot display a form, the tool returns a message
+with a link to `/ui/approval?id=…` and a result ID. This message uses
+`isError: true` so clients can display it even if the original tool requires
+a structured output. The client must show tool error text to the agent.
+
+1. Open the link and sign in to the same gateway account using OIDC or
+   your local login. Review the OAuth client, backend, tool and arguments.
+   Treat the backend's text as untrusted. Never enter credentials in a form.
+2. Submit your answers, decline or cancel. The gateway automatically sends
+   that response to the waiting backend. Opening the link alone has no effect.
+3. Ask the agent to call `gateway_approval_result` with the original
+   `approval_id`. It returns the result, a processing message or a new link
+   for another round. Rechecking the ID cannot repeat the action.
+   **Do not rerun the original tool to check its status.**
+
+Each link accepts one response. Only the original user and OAuth client can
+retrieve the result. The browser supports flat MCP forms with strings, numbers,
+booleans, choices and multiple selections. URL-mode elicitation and requests
+for sampling or roots have no browser fallback.
+
+The gateway keeps up to 64 suspended calls and results in process memory for
+10 minutes from the first form, with at most eight rounds per call. Use one
+gateway process. Restarting drops the pending calls and results. Earlier
+upstream timeouts, revoked or expired access, or a backend change can also
+end a request. If a result becomes unavailable after submission, check the
+upstream service before retrying a write.
 
 ### Choose backends for an MCP client
 

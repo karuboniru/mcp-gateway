@@ -1,4 +1,5 @@
 <script>
+  import Approval from './pages/Approval.svelte';
   import Authorize from './pages/Authorize.svelte';
   import Backends from './pages/Backends.svelte';
   import ClientAccess from './pages/ClientAccess.svelte';
@@ -12,6 +13,8 @@
   <Authorize />
 {:else if path === '/ui/client'}
   <ClientAccess />
+{:else if path === '/ui/approval'}
+  <Approval />
 {:else if path === '/ui/onboarding'}
   <Onboarding />
 {:else}

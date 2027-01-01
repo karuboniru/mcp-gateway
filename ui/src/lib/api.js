@@ -36,6 +36,12 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ grant, selected_backends }),
     }),
+  approval: (id) => request(`/auth/api/approval?${new URLSearchParams({ id })}`, { cache: 'no-store' }),
+  decideApproval: (id, action, content) =>
+    request('/auth/api/approval', {
+      method: 'POST',
+      body: JSON.stringify({ id, action, content }),
+    }),
   backends: () => request('/auth/api/backends'),
   disconnect: (name) =>
     request(`/auth/api/backends/${encodeURIComponent(name)}/disconnect`, { method: 'POST' }),
