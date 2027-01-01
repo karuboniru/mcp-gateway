@@ -715,6 +715,7 @@ class BackendManager:
                 tokens = self.storage.get_upstream(backend._credential_key or name, "tokens")
                 client_info = self.storage.get_upstream(backend._credential_key or name, "client_info")
                 entry["connected"] = tokens is not None
+                entry["expires_at"] = tokens.get("expires_at") if tokens else None
                 entry["has_refresh_token"] = bool(tokens and tokens.get("refresh_token"))
                 if backend.auth.client_id:
                     entry["registration"] = "static"

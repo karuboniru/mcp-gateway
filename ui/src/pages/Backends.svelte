@@ -1,4 +1,5 @@
 <script>
+  import { onMount } from 'svelte';
   import { api } from '../lib/api.js';
   import { backendApi } from '../lib/backendApi.js';
   import BackendEditor from '../lib/BackendEditor.svelte';
@@ -8,9 +9,12 @@
   import ConnectionTestModal from '../lib/ConnectionTestModal.svelte';
 
   const params = new URLSearchParams(window.location.search);
+  const expiryFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+  const expiryWarningSeconds = 5 * 60;
 
   let username = $state(null);
   let backends = $state([]);
+  let now = $state(Date.now() / 1000);
   let loading = $state(true);
   // Only the current attempt may navigate away from the editor or display an error.
   let connecting = $state.raw(null);
@@ -42,6 +46,11 @@
 
   $effect(() => {
     init();
+  });
+
+  onMount(() => {
+    const timer = setInterval(() => (now = Date.now() / 1000), 1000);
+    return () => clearInterval(timer);
   });
 
   async function init() {
@@ -194,6 +203,22 @@
     if (b.auth_type === 'oauth') return b.registration ? `oauth (${b.registration})` : 'oauth';
     return b.auth_type;
   }
+
+  function oauthExpiry(backend, currentTime) {
+    if (!backend.enabled || !backend.connected || backend.auth_type !== 'oauth') return null;
+    if (!Number.isFinite(backend.expires_at)) return 'unknown';
+    const remaining = backend.expires_at - currentTime;
+    if (remaining <= 0) return 'expired';
+    return remaining <= expiryWarningSeconds ? 'soon' : 'valid';
+  }
+
+  function isGoogleBackend(backend) {
+    try {
+      return /(^|\.)(google\.com|googleapis\.com)\.?$/i.test(new URL(backend.url).hostname);
+    } catch {
+      return false;
+    }
+  }
 </script>
 
 <div class="card wide">
@@ -253,6 +278,7 @@
 
     <div>
       {#each backends as b (b.name)}
+        {@const expiry = oauthExpiry(b, now)}
         <div class="backend">
           <div class="info">
             <div class="name">
@@ -263,6 +289,10 @@
               {/if}
               {#if !b.enabled}
                 <span class="badge plain">disabled</span>
+              {:else if expiry === 'expired'}
+                <span class="badge pending">token expired</span>
+              {:else if expiry === 'soon'}
+                <span class="badge pending">token expiring soon</span>
               {:else if b.connected}
                 <span class="badge ok">connected</span>
               {:else}
@@ -270,6 +300,26 @@
               {/if}
             </div>
             <div class="url">{b.url}</div>
+            {#if expiry}
+              <div class="oauth-status muted">
+                {#if expiry === 'unknown'}
+                  Token expiry unknown.
+                {:else if expiry !== 'expired'}
+                  Token expires {expiryFormat.format(b.expires_at * 1000)}.
+                {/if}
+                {#if b.has_refresh_token}
+                  Automatic renewal available.
+                {:else if isGoogleBackend(b)}
+                  No refresh token. Reconnect and approve Google’s consent screen to request automatic renewal.
+                {:else if expiry === 'expired'}
+                  Reconnect to restore access.
+                {:else if expiry === 'unknown'}
+                  No refresh token. Reconnect if access stops working.
+                {:else}
+                  Reconnect when the token expires.
+                {/if}
+              </div>
+            {/if}
           </div>
           <div class="row">
             {#if b.enabled}
@@ -368,6 +418,10 @@
   .toolbar a {
     color: var(--accent);
     font-size: 0.85rem;
+  }
+
+  .oauth-status {
+    margin-top: 0.25rem;
   }
 
   button.delete {

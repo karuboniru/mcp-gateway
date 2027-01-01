@@ -158,6 +158,13 @@ credentials and selections. Deleting it or changing its URL removes its saved
 client grants. Reconnect OAuth after changing credentials or the target. Ask
 an existing client to call `gateway_manage_backends` to add the new server.
 
+For Google MCP servers, **Connect** and **Reconnect** request offline access
+and show Google's consent screen. After upgrading, reconnect each Google
+backend that shows **No refresh token**. Approve the request and check for
+**Automatic renewal available**. Existing access tokens cannot acquire a
+refresh token through an upgrade alone. The backend status API reports
+`has_refresh_token` and `expires_at` (Unix seconds, or `null` if unknown).
+
 The gateway encrypts web settings and OIDC credentials in SQLite. Back up both
 the database and its encryption key. YAML entries stay read-only in the editor,
 with connection tests and OAuth actions available. A duplicate name across the

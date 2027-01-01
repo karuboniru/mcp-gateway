@@ -473,6 +473,10 @@ async def test_google_calendar_discovery(
     renewed = storage.get_upstream("calendar", "tokens")
     assert renewed["refresh_token"] == "mock-refresh"
     assert renewed["expires_at"] > time.time()
+    status = manager.backend_status()[0]
+    assert status["expires_at"] == renewed["expires_at"]
+    assert status["has_refresh_token"] is True
+    assert "refresh_token" not in status and "access_token" not in status
 
 
 async def test_replace_during_discovery_releases_waiter_and_rolls_back_on_failure(
