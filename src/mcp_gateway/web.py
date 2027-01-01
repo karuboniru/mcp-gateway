@@ -20,6 +20,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Stre
 from pydantic import BaseModel
 
 from mcp_gateway.approvals import Decision
+from mcp_gateway.log_redaction import log_source
 from mcp_gateway.state import get_state
 from mcp_gateway.upstream import ConnectSuperseded
 from mcp_gateway.users import SESSION_COOKIE, verify_user
@@ -105,7 +106,7 @@ def build_auth_router() -> APIRouter:
         state = get_state(request)
         config = state.config
         if not state.login_limiter.allow(_client_ip(request)):
-            logger.warning("Login rate limit exceeded for %s", _client_ip(request))
+            logger.warning("Login rate limit exceeded for %s", log_source(_client_ip(request)))
             raise HTTPException(status_code=429, detail="Too many login attempts, try again later")
         # bcrypt.checkpw is a blocking CPU call; run it off the event loop so
         # a flood of login attempts can't stall every other request (MCP

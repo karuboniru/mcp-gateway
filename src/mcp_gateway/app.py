@@ -13,6 +13,7 @@ from fastapi.responses import JSONResponse
 from mcp_gateway.backend_admin import BackendAdmin, build_backend_router, load_web_backends
 from mcp_gateway.config import GatewayConfig, load_config
 from mcp_gateway.gateway import build_gateway
+from mcp_gateway.log_redaction import log_source
 from mcp_gateway.oauth_server import GatewayOAuthProvider
 from mcp_gateway.oidc import build_oidc_router
 from mcp_gateway.ratelimit import RateLimiter
@@ -157,7 +158,7 @@ def create_app(config: GatewayConfig | str) -> FastAPI:
         if request.url.path == "/register" and request.method == "POST":
             ip = request.client.host if request.client else "unknown"
             if not app.state.register_limiter.allow(ip):
-                logger.warning("Client registration rate limit exceeded for %s", ip)
+                logger.warning("Client registration rate limit exceeded for %s", log_source(ip))
                 return JSONResponse(
                     {"error": "invalid_request", "error_description": "Too many registrations"},
                     status_code=429,

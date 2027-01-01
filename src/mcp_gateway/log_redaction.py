@@ -14,7 +14,26 @@ from __future__ import annotations
 
 import logging
 import re
+from contextvars import ContextVar
+from ipaddress import ip_address
 from urllib.parse import urlsplit, urlunsplit
+
+source_hints: ContextVar[str | None] = ContextVar("gateway_source", default=None)
+
+
+def log_source(client: str, *, with_port: bool = False) -> str:
+    hints = source_hints.get()
+    if hints is None:
+        return client
+    # A trusted proxy can pass a malformed XFF host through Uvicorn verbatim.
+    # Validate the effective address too, without changing the actual ASGI scope.
+    host = client.rpartition(":")[0] if with_port else client
+    try:
+        ip_address(host)
+    except ValueError:
+        return "unknown" + hints
+    return ("unknown" if "%" in host else client) + hints
+
 
 # A URL inside free-form log text. Stops at whitespace and at the quote and
 # bracket characters log formats commonly wrap a URL in.
@@ -48,7 +67,13 @@ class StripUrlQueryFilter(logging.Filter):
         if (record.name == "uvicorn.access" and isinstance(record.args, tuple)
                 and len(record.args) == 5):
             client, method, path, version, status = record.args
-            record.args = (client, method, str(path).partition("?")[0], version, status)
+            record.args = (
+                log_source(client, with_port=True),
+                method,
+                str(path).partition("?")[0],
+                version,
+                status,
+            )
             return True
         try:
             message = record.getMessage()

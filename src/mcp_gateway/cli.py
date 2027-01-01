@@ -143,6 +143,7 @@ def main(argv: list[str] | None = None) -> int:
         import uvicorn
 
         from mcp_gateway.app import create_app
+        from mcp_gateway.request_source import RequestSourceMiddleware
         from mcp_gateway.storage import EncryptionKeyError
 
         logger = logging.getLogger("mcp_gateway")
@@ -160,20 +161,13 @@ def main(argv: list[str] | None = None) -> int:
             logger.error("%s (see the README's 'Encryption key' section)", exc)
             return 1
         uvicorn.run(
-            app,
+            RequestSourceMiddleware(app, config.server.trusted_proxy_ips),
             host=config.server.host,
             port=config.server.port,
             log_level=args.log_level,
-            # The gateway sits behind a reverse proxy that terminates TLS.
-            # Only the configured peer(s) are trusted to set X-Forwarded-*
-            # (default: loopback only) -- see ServerConfig.trusted_proxy_ips.
-            # ProxyHeadersMiddleware rewrites scope["client"] in place before
-            # the request reaches the app *and* before uvicorn's own access
-            # log line is emitted, so this is also what makes that log line
-            # (and every request.client.host read elsewhere, e.g. rate
-            # limiting) show the real client IP instead of the proxy's.
-            proxy_headers=True,
-            forwarded_allow_ips=config.server.trusted_proxy_ips,
+            # RequestSourceMiddleware already wraps Uvicorn's proxy middleware
+            # so it can capture the socket peer before scope["client"] changes.
+            proxy_headers=False,
             # Skip uvicorn's own logging.config.dictConfig() call, which
             # would otherwise attach separate, differently-formatted
             # handlers to the "uvicorn"/"uvicorn.error"/"uvicorn.access"

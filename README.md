@@ -389,6 +389,24 @@ issuance, upstream backend connect/disconnect, and backend mount status. `DEBUG`
 finer-grained detail (client construction, token rotation, CIMD refreshes, storage
 housekeeping). No credentials or tokens are ever logged, at any level.
 
+When run with `mcp-gateway run` (including Docker), access logs and rate-limit
+warnings show the effective client address first. When available, the log also
+shows the socket peer and the following forwarding information.
+
+- Up to 16 valid `X-Forwarded-For` addresses in wire order.
+- Cloudflare location fields from `CF-IPCountry`, `CF-IPContinent`, `CF-Region`,
+  `CF-Region-Code` and `CF-IPCity`, even without an IP header.
+- Addresses from `CF-Connecting-IP`, `CF-Connecting-IPv6`, `CF-Pseudo-IPv4`
+  and `True-Client-IP`.
+
+```text
+198.51.100.9:0 [peer=10.0.0.2 x-forwarded-for=192.0.2.10,198.51.100.9 cf-connecting-ip=192.0.2.10 cf-ipcountry=FR cf-ipcity="Paris"] - "GET /healthz HTTP/1.1" 200
+```
+
+Header values are diagnostic claims and can be spoofed. Only Uvicorn's
+`server.trusted_proxy_ips` policy determines whether forwarded addresses
+affect the client address used for rate limiting.
+
 Set the level via the `MCP_GATEWAY_LOG_LEVEL` environment variable (`debug`, `info`,
 `warning`, `error`, or `critical`):
 

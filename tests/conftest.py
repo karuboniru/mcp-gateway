@@ -25,11 +25,13 @@ def free_port() -> int:
 class LiveServer:
     """A uvicorn server running in a background thread."""
 
-    def __init__(self, app, port: int):
+    def __init__(self, app, port: int, *, proxy_headers: bool = True):
         self.port = port
         self.base_url = f"http://127.0.0.1:{port}"
         self._server = uvicorn.Server(
-            uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning")
+            uvicorn.Config(
+                app, host="127.0.0.1", port=port, log_level="warning", proxy_headers=proxy_headers
+            )
         )
         self._thread = threading.Thread(target=self._server.run, daemon=True)
 
@@ -51,8 +53,8 @@ class LiveServer:
 def run_server():
     servers: list[LiveServer] = []
 
-    def _run(app, port: int | None = None) -> LiveServer:
-        server = LiveServer(app, port or free_port()).start()
+    def _run(app, port: int | None = None, *, proxy_headers: bool = True) -> LiveServer:
+        server = LiveServer(app, port or free_port(), proxy_headers=proxy_headers).start()
         servers.append(server)
         return server
 
