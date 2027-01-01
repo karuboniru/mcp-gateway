@@ -27,7 +27,7 @@ Built with **FastAPI + FastMCP**, configured by a **single YAML file**, stores i
 in a single encrypted SQLite database, and ships as one small standalone container —
 no reverse proxy required, though you can put one in front of it for TLS. Prebuilt
 images are published at
-[`ghcr.io/r0wi/mcp-gateway`](https://github.com/R0Wi/mcp-gateway/pkgs/container/mcp-gateway);
+[`ghcr.io/karuboniru/mcp-gateway`](https://github.com/karuboniru/mcp-gateway/pkgs/container/mcp-gateway);
 building from source is only needed if you want to change the code.
 
 ## Features
@@ -94,10 +94,16 @@ docker compose up -d
 ```
 
 `docker compose up -d` pulls the prebuilt
-[`ghcr.io/r0wi/mcp-gateway`](https://github.com/R0Wi/mcp-gateway/pkgs/container/mcp-gateway)
+[`ghcr.io/karuboniru/mcp-gateway`](https://github.com/karuboniru/mcp-gateway/pkgs/container/mcp-gateway)
 image by default — no build step required. If you want to run from source instead
 (e.g. to test local changes), uncomment the `build: .` line in `docker-compose.yml` and
 comment out `image:`.
+
+The runtime uses Distroless Python 3.13 on Debian 13 with UID and GID 10001.
+It has no shell. Use the CLI overrides below for administration. Keep bind-mounted
+configuration readable and the data directory writable by that UID. CI checks
+startup, SQLite migrations and UI assets before pushing the default branch as
+`latest` and each build as `sha-<full Git commit>`.
 
 The gateway runs standalone and listens on `:8000`; `docker compose` picks up
 `MCP_GATEWAY_ENCRYPTION_KEY` from `.env` automatically. Put it behind a reverse proxy of

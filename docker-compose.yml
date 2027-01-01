@@ -4,7 +4,7 @@
 #   2. export MCP_GATEWAY_ENCRYPTION_KEY=$(openssl rand -base64 32)
 #   3. docker compose up -d
 #
-# By default this pulls the prebuilt ghcr.io/r0wi/mcp-gateway:latest image --
+# By default this pulls the prebuilt ghcr.io/karuboniru/mcp-gateway:latest image --
 # no build step required. To build from source instead (e.g. to test local
 # changes), comment out the `image:` line below and uncomment `build: .`.
 #
@@ -18,12 +18,12 @@
 #      MCP_GATEWAY_ENCRYPTION_KEY_FILE, the service's `secrets:` list, and
 #      the top-level `secrets:` block
 #   The service's `secrets:` entry below uses the long syntax to mount the
-#   file as uid/gid 10001 (the container's non-root `gateway` user; see
+#   file as uid/gid 10001 (the container's non-root user; see
 #   Dockerfile) with mode 0400, instead of Docker's default 0444 root:root --
 #   so only that user can read it inside the container.
 services:
   mcp-gateway:
-    image: ghcr.io/r0wi/mcp-gateway:latest
+    image: ghcr.io/karuboniru/mcp-gateway:latest
     # Uncomment to build from source instead of pulling the published image:
     # build: .
     restart: unless-stopped
