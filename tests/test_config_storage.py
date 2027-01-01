@@ -172,3 +172,18 @@ def test_session_revocation_is_per_session_not_per_user():
     sessions.revoke(cookie_a)
     assert sessions.validate(cookie_a) is None
     assert sessions.validate(cookie_b) == "admin", "revoking one session must not affect another"
+
+
+def test_backend_selection_persists_per_subject_and_client(tmp_path):
+    path = tmp_path / "grants.db"
+    storage = Storage(path, "test-key")
+    storage.set_allowed_backends("alice", "a", ["mail", "mail"])
+    storage.set_allowed_backends("alice", "b", [])
+    storage.close()
+    storage = Storage(path, "test-key")
+    try:
+        assert storage.get_allowed_backends("alice", "a") == ["mail"]
+        assert storage.get_allowed_backends("alice", "b") == []
+        assert storage.get_allowed_backends("bob", "a") is None
+    finally:
+        storage.close()

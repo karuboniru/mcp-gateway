@@ -281,6 +281,29 @@ class Storage:
             )
             return None
 
+    def get_allowed_backends(self, subject: str, client_id: str) -> list[str] | None:
+        """None denotes a legacy grant. An explicit empty selection denies all backends."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT selection FROM client_backends WHERE subject=? AND client_id=?",
+                (subject, client_id),
+            ).fetchone()
+        if row is None:
+            return None
+        try:
+            return self._decrypt_json(row[0])
+        except InvalidToken:
+            logger.error("Unreadable backend selection, denying backend access")
+            return []
+
+    def set_allowed_backends(self, subject: str, client_id: str, names: list[str]) -> None:
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT INTO client_backends(subject, client_id, selection) VALUES(?,?,?) "
+                "ON CONFLICT(subject, client_id) DO UPDATE SET selection=excluded.selection",
+                (subject, client_id, self._encrypt_json(sorted(set(names)))),
+            )
+
     def mark_client_used(self, client_id: str) -> None:
         """Record that a client completed an authorization (exempts it from
         the unused-client TTL in :meth:`purge_expired`)."""
@@ -514,5 +537,10 @@ class Storage:
                 (now - UNUSED_CLIENT_TTL_SECONDS,),
             )
             deleted += cur.rowcount
+            if cur.rowcount:
+                self._conn.execute(
+                    "DELETE FROM client_backends WHERE client_id NOT IN "
+                    "(SELECT client_id FROM oauth_clients)"
+                )
             self._conn.commit()
         logger.debug("Purged %d expired row(s) from storage", deleted)
