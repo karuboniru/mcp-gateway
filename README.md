@@ -23,7 +23,7 @@ flowchart LR
     MCP -- "own credentials" --> More
 ```
 
-Built with **FastAPI + FastMCP**, configured by a **single YAML file**, stores its state
+Built with **FastAPI + FastMCP**, configured through **YAML and a browser UI**, stores its state
 in a single encrypted SQLite database, and ships as one small standalone container —
 no reverse proxy required, though you can put one in front of it for TLS. Prebuilt
 images are published at
@@ -48,7 +48,7 @@ building from source is only needed if you want to change the code.
   authorization codes — all stored **hashed**; client records encrypted at rest
 - Loopback redirect URIs match **port-agnostically** (Claude Code CLI registers one
   port and authorizes with another); non-loopback URIs require exact registration
-- Small **Svelte 5** login + consent UI (single local identity from the config file)
+- **Svelte 5** login and consent UI with local accounts and optional linked OIDC sign-in
 
 **Backend-facing:**
 
@@ -116,6 +116,53 @@ Generate a password hash for the config file:
 docker compose run --rm mcp-gateway mcp-gateway hash-password
 ```
 
+### Set up sign-in
+
+Start with `server.public_url`, at least one local operator account, a persistent
+database and an encryption key. Use `backends: {}` to start with no servers.
+The root URL opens `/ui/onboarding` until an external account has been linked.
+You can skip the setup and use `/ui/backends` directly.
+
+1. Sign in locally at `/ui/onboarding`. Register a confidential web client at
+   your OpenID Connect provider. Copy the displayed redirect URI, for example
+   `https://mcp.example.com/auth/oidc/callback`. Keep the upstream MCP OAuth
+   redirect URI `/oauth/callback` separate.
+2. Enter the exact HTTPS issuer URL, client ID and secret, then save. Discovery
+   must advertise compatible endpoints. The gateway uses authorization code
+   with PKCE S256, scope `openid`, client secret basic or post, and RS256 or
+   ES256 ID token signatures.
+3. Click **Link account** and authenticate at the provider. Sign out and test
+   **Sign in with identity provider**. Each additional operator signs in locally
+   and links their own identity. Unlinked identities cannot self-register.
+
+Keep local credentials for recovery. Only a local session can edit the provider
+or change links. Changing issuer or client ID clears links. Removing or unlinking
+a provider prevents future logins through it. Already issued gateway sessions
+and MCP tokens keep their normal lifetimes. Finish login within ten minutes on
+the same gateway process. Use a single worker and instance for this deployment.
+
+### Manage upstream servers
+
+Open `/ui/backends` and click **Add backend**. Choose a unique name and an
+HTTP(S) MCP URL. Supply credentials using bearer authentication, static headers
+or OAuth, or choose **None**. Use HTTPS for remote servers. Browser-managed URLs
+cannot contain credentials, queries or fragments. Keep secrets in the credential
+fields. Saved tokens, header values and client secrets are never prefilled.
+
+Web changes take effect without a restart. Disabling a backend preserves its
+credentials and selections. Deleting it or changing its URL removes its saved
+client grants. Reconnect OAuth after changing credentials or the target. Ask
+an existing client to call `gateway_manage_backends` to add the new server.
+
+The gateway encrypts web settings and OIDC credentials in SQLite. Back up both
+the database and its encryption key. YAML entries stay read-only in the editor,
+with connection tests and OAuth actions available. A duplicate name across the
+two sources prevents startup. Rename or remove the YAML entry to resolve it.
+
+**All gateway accounts are trusted operators.** They can manage shared upstream
+connections and direct the gateway to servers on its network. Restrict outbound
+network access to approved destinations for your deployment.
+
 ### Connect Claude Code (CLI)
 
 ```bash
@@ -154,8 +201,8 @@ uses the new selection, including calls to previously listed tools. Refresh the
 client's tool list if it still displays old entries.
 
 Saved selections exclude newly configured backends until you add them. Existing
-clients upgraded from a version without selections retain access to all enabled
-backends until you save their first selection. Backend OAuth credentials remain
+clients upgraded from a version without selections retain access to enabled
+YAML backends until you save their first selection. Backend OAuth credentials remain
 shared across gateway users. Only give local logins to trusted operators who
 may manage those connections.
 
@@ -167,7 +214,7 @@ server once; afterwards the gateway refreshes tokens automatically.
 
 ## Configuration
 
-Everything lives in one YAML file (see [`config.example.yaml`](config.example.yaml)).
+The base configuration lives in [`config.yaml`](config.example.yaml).
 Values support `${ENV_VAR}` / `${ENV_VAR:-default}` expansion.
 
 ```yaml
@@ -202,7 +249,7 @@ backends:
     auth: { type: bearer, token: "${SOME_PAT}" }
 ```
 
-Adding a backend is config-only — no code changes.
+Use the web editor for live changes or restart after editing YAML.
 
 ### Backend auth reference
 
@@ -324,6 +371,8 @@ mcp-gateway run -c config.yaml --log-level debug
 | `/.well-known/oauth-protected-resource[/mcp]` | RFC 9728 protected resource metadata           |
 | `/.well-known/oauth-authorization-server`     | RFC 8414 AS metadata (+ OIDC alias)            |
 | `/authorize`, `/token`, `/register`, `/revoke`| OAuth 2.1 endpoints (PKCE, DCR, revocation)    |
+| `/ui/onboarding`                              | configure sign-in and link an OIDC account     |
+| `/auth/oidc/callback`                         | external identity provider callback            |
 | `/ui/authorize`                               | login + consent (Svelte 5)                     |
 | `/ui/client?grant=…`                          | signed-in client access editor                 |
 | `/ui/backends`                                | backend connection status / connect / disconnect |
