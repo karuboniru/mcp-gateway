@@ -13,6 +13,7 @@ from fastapi.responses import JSONResponse
 from mcp_gateway.config import GatewayConfig, load_config
 from mcp_gateway.gateway import build_gateway
 from mcp_gateway.oauth_server import GatewayOAuthProvider
+from mcp_gateway.oidc import build_oidc_router
 from mcp_gateway.ratelimit import RateLimiter
 from mcp_gateway.state import GatewayState
 from mcp_gateway.storage import Storage
@@ -135,6 +136,11 @@ def create_app(config: GatewayConfig | str) -> FastAPI:
 
     @app.middleware("http")
     async def security_middleware(request: Request, call_next):
+        if request.url.path.startswith("/auth/api/") and request.method not in {"GET", "HEAD"}:
+            origin = request.headers.get("origin")
+            if origin and origin != config.server.public_url:
+                return JSONResponse({"detail": "Cross-origin request rejected"}, status_code=403)
+
         # Unauthenticated DCR (/register) is spec-required (RFC 7591) but is
         # handled entirely inside the mounted FastMCP app, which offers no
         # hook to rate-limit it from the inside -- enforce it here instead.
@@ -175,6 +181,7 @@ def create_app(config: GatewayConfig | str) -> FastAPI:
         return response
 
     app.include_router(build_auth_router())
+    app.include_router(build_oidc_router())
     app.include_router(build_oauth_router())
     app.include_router(build_ui_router())
 
@@ -182,7 +189,9 @@ def create_app(config: GatewayConfig | str) -> FastAPI:
     async def root():
         from fastapi.responses import RedirectResponse
 
-        return RedirectResponse("/ui/")
+        provider_settings = storage.get_setting("oidc")
+        linked = provider_settings and provider_settings.get("links")
+        return RedirectResponse("/ui/backends" if linked else "/ui/onboarding")
 
     # Everything else (MCP endpoint, /authorize, /token, /register, /revoke,
     # /.well-known/*) is handled by the FastMCP app mounted as catch-all.
