@@ -19,8 +19,11 @@ import time
 
 from fastmcp import Client, FastMCP
 from fastmcp.client.transports.base import TransportOptions
+from fastmcp.exceptions import AuthorizationError
 from fastmcp.server import create_proxy
+from fastmcp.server.dependencies import fastmcp_request_ctx, get_access_token, get_http_request
 from fastmcp.server.middleware import Middleware
+from fastmcp.server.providers import Provider
 from mcp.types import DiscoverResult, Icon, ToolAnnotations
 
 from mcp_gateway.config import GatewayConfig
@@ -81,8 +84,58 @@ def _require_no_header_forwarding(name: str, client: Client) -> None:
         )
 
 
+def _caller() -> tuple[str, str]:
+    token = get_access_token()
+    if token is None or not token.subject or not token.client_id:
+        raise AuthorizationError("A user and an OAuth client are required.")
+    return token.subject, token.client_id
+
+
+class _GatewayServer(FastMCP):
+    """FastMCP and its Skills extension both route through the providers registry.
+
+    Keep the complete registry for mount registration and lifespan management.
+    For each MCP request, expose only the selected mount objects. Checking before
+    namespace routing also covers overlapping names, hashed tools, and cached
+    proxy component metadata.
+    """
+
+    def __init__(self, *, auth: GatewayOAuthProvider, **kwargs):
+        self._policy = auth
+        self._mounts: dict[Provider, str] = {}
+        super().__init__(auth=auth, **kwargs)
+
+    @property
+    def providers(self) -> list[Provider]:
+        if fastmcp_request_ctx.get() is None:
+            return self._registered_providers
+        allowed = self.selected_backends
+        return [
+            provider
+            for provider in self._registered_providers
+            if provider not in self._mounts or self._mounts[provider] in allowed
+        ]
+
+    @providers.setter
+    def providers(self, providers: list[Provider]) -> None:
+        self._registered_providers = providers
+
+    def mount_backend(self, proxy: FastMCP, name: str) -> None:
+        self.mount(proxy, namespace=name)
+        self._mounts[self.providers[-1]] = name
+
+    @property
+    def selected_backends(self) -> set[str]:
+        # A legacy MCP session can outlive many changes. The incoming HTTP
+        # request owns this snapshot, including concurrent provider lookups.
+        state = get_http_request().state
+        if not hasattr(state, "gateway_selected_backends"):
+            state.gateway_selected_backends = self._policy.allowed_backends(*_caller())
+        return state.gateway_selected_backends
+
+
 class BackendInstructionsMiddleware(Middleware):
-    """Append every backend's own server ``instructions`` to the gateway's.
+    """Append the selected backends' server instructions.
 
     fastmcp forwards a proxied backend's instructions only when the proxy is
     the root server (``ProxyMetadataMiddleware``). Mounted under the gateway,
@@ -103,12 +156,14 @@ class BackendInstructionsMiddleware(Middleware):
     def __init__(
         self,
         clients: dict[str, Client],
+        server: _GatewayServer,
         *,
         ttl: float = 300.0,
         failure_ttl: float = 30.0,
         timeout: float = 5.0,
     ) -> None:
         self._clients = clients
+        self._server = server
         self._ttl = ttl
         self._failure_ttl = failure_ttl
         self._timeout = timeout
@@ -137,9 +192,11 @@ class BackendInstructionsMiddleware(Middleware):
             return None, False
 
     async def _backend_instructions(self) -> dict[str, str]:
+        allowed = self._server.selected_backends
+        names = [name for name in self._clients if name in allowed]
         async with self._lock:
             now = time.monotonic()
-            stale = [n for n in self._clients if self._cache.get(n, (None, 0.0))[1] <= now]
+            stale = [n for n in names if self._cache.get(n, (None, 0.0))[1] <= now]
             if stale:
                 results = await asyncio.gather(*(self._read(n, self._clients[n]) for n in stale))
                 now = time.monotonic()
@@ -147,7 +204,7 @@ class BackendInstructionsMiddleware(Middleware):
                     self._cache[name] = (text, now + (self._ttl if ok else self._failure_ttl))
             return {
                 name: text.strip()
-                for name in self._clients
+                for name in names
                 if (text := self._cache[name][0]) and text.strip()
             }
 
@@ -179,12 +236,13 @@ def build_gateway(
     manager: BackendManager,
     clients: dict[str, Client],
 ) -> FastMCP:
-    mcp: FastMCP = FastMCP(
+    mcp = _GatewayServer(
         name="MCP Gateway",
         instructions=(
             "Aggregating gateway in front of multiple backend MCP servers. "
             "Tools are namespaced by backend name (e.g. github_create_issue). "
-            "Use the gateway_status tool to inspect configured backends."
+            "Use gateway_status to inspect the backends shared with this client. "
+            "Use gateway_manage_backends to get a link for changing that selection."
         ),
         icons=_server_icons(),
         auth=provider,
@@ -216,9 +274,20 @@ def build_gateway(
         icons=[Icon(src=_status_icon_data_uri, mime_type="image/svg+xml")]
     )
     def gateway_status() -> list[dict]:
-        """List the backends configured in this gateway and their connection state."""
+        """List this client's selected backends and their connection state."""
         logger.debug("gateway_status tool invoked")
-        return manager.backend_status()
+        allowed = mcp.selected_backends
+        return [status for status in manager.backend_status() if status["name"] in allowed]
+
+    @mcp.tool(
+        name="gateway_manage_backends",
+        annotations=ToolAnnotations(
+            title="Manage Backend Access", read_only_hint=True, open_world_hint=False
+        ),
+    )
+    def gateway_manage_backends() -> str:
+        """Get the URL where the signed-in user can change which backends this client can use."""
+        return provider.management_url(*_caller())
 
     mounted: dict[str, Client] = {}
     for name, backend in config.backends.items():
@@ -237,13 +306,13 @@ def build_gateway(
         proxy = create_proxy(
             clients[name], name=f"proxy-{name}", mask_error_details=True, skills=True
         )
-        mcp.mount(proxy, namespace=name)
+        mcp.mount_backend(proxy, name)
         mounted[name] = clients[name]
         logger.info(
             "Mounted backend %s (%s, auth=%s)", name, strip_query(backend.url), backend.auth.type
         )
 
     if mounted:
-        mcp.add_middleware(BackendInstructionsMiddleware(mounted))
+        mcp.add_middleware(BackendInstructionsMiddleware(mounted, mcp))
 
     return mcp
