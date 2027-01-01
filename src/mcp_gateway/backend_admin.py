@@ -144,8 +144,6 @@ class BackendAdmin:
         state = self.state
         manager = state.backend_manager
         old = state.config.backends.get(name)
-        if manager.has_pending_connect(name):
-            raise HTTPException(409, "Finish the current OAuth connection before editing")
         records = self.records.copy()
         retire = old._credential_key if old else None
         revoke = name if old and (not backend or backend.url != old.url) else None
@@ -168,15 +166,14 @@ class BackendAdmin:
             del records[name]
 
         previous = state.backend_clients.get(name)
-        manager.forget_provider(name)
-        try:
+        with manager.replacing_provider(name):
             client = manager.build_client(name, backend) if backend and backend.enabled else None
             self.server.set_backend(name, client)
-            state.storage.save_web_backends(records, retire=retire, revoke=revoke)
-        except Exception:
-            manager.forget_provider(name)
-            self.server.set_backend(name, previous)
-            raise
+            try:
+                state.storage.save_web_backends(records, retire=retire, revoke=revoke)
+            except Exception:
+                self.server.set_backend(name, previous)
+                raise
         self.records = records
         if backend:
             state.config.backends[name] = backend

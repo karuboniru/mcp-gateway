@@ -221,3 +221,91 @@ async def test_live_backend_changes_apply_to_client_access(run_server, gateway):
             assert selection.status_code == 200, selection.text
             assert selection.json()["backends"] == ["live"]
             assert selection.json()["selected_backends"] == []
+
+
+@pytest.fixture
+async def web_oauth_backend(gateway, run_server):
+    server, _ = gateway
+    port = free_port()
+    upstream = run_server(create_app(gateway_config(port)), port)
+    body = {
+        "name": "up",
+        "url": f"{upstream.base_url}/mcp",
+        "enabled": True,
+        "auth": {"type": "oauth"},
+    }
+    # Separate cookie jars keep the two gateway sessions distinct on localhost.
+    async with (
+        httpx.AsyncClient(base_url=server.base_url, timeout=10) as http,
+        httpx.AsyncClient(base_url=upstream.base_url, timeout=10) as upstream_http,
+    ):
+        await login(http)
+        await login(upstream_http)
+        assert_ok(await http.post(BACKENDS, json=body))
+        yield http, upstream_http, body
+
+
+async def authorize_upstream(http, upstream_http):
+    response = await http.get("/oauth/connect/up")
+    assert response.status_code == 200, response.text
+    authorize_url = response.json()["authorize_url"]
+    assert authorize_url.startswith(f"{upstream_http.base_url}/authorize?")
+    response = await upstream_http.get(authorize_url)
+    assert response.is_redirect, response.text
+    txn = parse_qs(urlsplit(response.headers["location"]).query)["txn"][0]
+    response = await upstream_http.post("/auth/api/consent", json={"txn_id": txn, "approve": True})
+    assert response.status_code == 200, response.text
+    return response.json()["redirect_to"]
+
+
+async def upstream_callback(http, callback_url):
+    response = await http.get(callback_url)
+    assert response.is_redirect, response.text
+    return parse_qs(urlsplit(response.headers["location"]).query)
+
+
+@pytest.mark.parametrize("mutation", ["edit", "disable", "delete"])
+async def test_web_backend_mutation_cancels_pending_oauth(web_oauth_backend, mutation):
+    http, upstream_http, body = web_oauth_backend
+    path = f"{BACKENDS}/up"
+    old_callback = await authorize_upstream(http, upstream_http)
+
+    if mutation == "edit":
+        edited = {**body, "headers": {"X-Test": "edited"}}
+        assert_ok(await http.put(path, json=edited))
+        assert (await backend_list(http))["up"]["header_names"] == ["X-Test"]
+    elif mutation == "disable":
+        assert_ok(await http.patch(path, json={"enabled": False}))
+        assert (await backend_list(http))["up"]["enabled"] is False
+        assert (await http.get("/oauth/connect/up")).status_code == 404
+    else:
+        assert_ok(await http.delete(path))
+        assert "up" not in await backend_list(http)
+        assert (await http.get("/oauth/connect/up")).status_code == 404
+
+    stale = {"error": ["No matching authorization flow"]}
+    assert await upstream_callback(http, old_callback) == stale
+
+    if mutation == "disable":
+        assert_ok(await http.patch(path, json={"enabled": True}))
+    elif mutation == "delete":
+        assert_ok(await http.post(BACKENDS, json=body))
+
+    assert (await backend_list(http))["up"]["connected"] is False
+    new_callback = await authorize_upstream(http, upstream_http)
+    assert await upstream_callback(http, old_callback) == stale
+    assert await upstream_callback(http, new_callback) == {"connected": ["up"]}
+    assert (await backend_list(http))["up"]["connected"] is True
+
+
+async def test_invalid_web_backend_edit_preserves_pending_oauth(web_oauth_backend):
+    http, upstream_http, body = web_oauth_backend
+    callback = await authorize_upstream(http, upstream_http)
+
+    invalid = {**body, "url": "file:///tmp/mcp"}
+    response = await http.put(f"{BACKENDS}/up", json=invalid)
+    assert response.status_code == 400, response.text
+    assert (await backend_list(http))["up"]["url"] == body["url"]
+
+    assert await upstream_callback(http, callback) == {"connected": ["up"]}
+    assert (await backend_list(http))["up"]["connected"] is True
