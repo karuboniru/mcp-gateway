@@ -10,7 +10,7 @@ from urllib.parse import parse_qs, urlsplit
 import httpx
 import jwt
 import pytest
-from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.hazmat.primitives.asymmetric import ec, rsa
 
 from mcp_gateway import oidc
 from mcp_gateway.app import create_app
@@ -23,6 +23,7 @@ CONFIG = {"issuer": ISSUER, "client_id": "gateway", "client_secret": "secret"}
 
 class IdentityProvider:
     def __init__(self):
+        self.alg = "RS256"
         self.key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
         self.subject = "stable-account-id"
         self.authorizations = {}
@@ -38,7 +39,7 @@ class IdentityProvider:
                     "authorization_endpoint": ISSUER + "authorize",
                     "token_endpoint": ISSUER + "token",
                     "jwks_uri": ISSUER + "keys",
-                    "id_token_signing_alg_values_supported": ["RS256"],
+                    "id_token_signing_alg_values_supported": [self.alg],
                 },
             )
         if request.url.path == "/tenant/keys":
@@ -47,11 +48,11 @@ class IdentityProvider:
                 json={
                     "keys": [
                         {
-                            **jwt.algorithms.RSAAlgorithm.to_jwk(
+                            **jwt.get_algorithm_by_name(self.alg).to_jwk(
                                 self.key.public_key(), as_dict=True
                             ),
                             "kid": "active",
-                            "alg": "RS256",
+                            "alg": self.alg,
                             "use": "sig",
                         }
                     ]
@@ -80,7 +81,7 @@ class IdentityProvider:
                 **self.claims,
             },
             self.key,
-            algorithm="RS256",
+            algorithm=self.alg,
             headers={"kid": "active"},
         )
         return httpx.Response(200, json={"id_token": token, "access_token": "unused"})
@@ -134,6 +135,33 @@ def setup_provider(client):
 def link(client, idp):
     result = idp.complete(client, idp.start(client))
     assert result.headers["location"] == "/ui/onboarding?linked=1"
+
+
+@pytest.mark.parametrize(
+    ("alg", "curve"),
+    [("ES256", ec.SECP256R1), ("ES384", ec.SECP384R1), ("ES512", ec.SECP521R1)],
+)
+def test_ecdsa_link_and_sign_in(site, alg, curve):
+    client, idp = site
+    idp.alg = alg
+    idp.key = ec.generate_private_key(curve())
+    setup_provider(client)
+    link(client, idp)
+    client.post("/auth/api/logout")
+    result = idp.complete(client, idp.start(client, "login"))
+    assert result.headers["location"] == "/ui/backends"
+    assert client.get("/auth/api/me").json() == {"username": "admin"}
+
+
+def test_unadvertised_signing_algorithm_is_rejected(site):
+    client, idp = site
+    setup_provider(client)
+    # The signature is valid, but the provider advertised only RS256 at setup.
+    idp.alg = "ES384"
+    idp.key = ec.generate_private_key(ec.SECP384R1())
+    result = idp.complete(client, idp.start(client))
+    assert "error=" in result.headers["location"]
+    assert not client.get(API).json()["linked"]
 
 
 def test_link_login_return_unlink_remove(site):

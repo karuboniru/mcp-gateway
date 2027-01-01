@@ -129,8 +129,9 @@ You can skip the setup and use `/ui/backends` directly.
    redirect URI `/oauth/callback` separate.
 2. Enter the exact HTTPS issuer URL, client ID and secret, then save. Discovery
    must advertise compatible endpoints. The gateway uses authorization code
-   with PKCE S256, scope `openid`, client secret basic or post, and RS256 or
-   ES256 ID token signatures.
+   with PKCE S256, scope `openid`, client secret basic or post, and RS256,
+   ES256, ES384 or ES512 ID token signatures. Re-save an existing provider
+   to refresh its cached list of advertised signing algorithms.
 3. Click **Link account** and authenticate at the provider. Sign out and test
    **Sign in with identity provider**. Each additional operator signs in locally
    and links their own identity. Unlinked identities cannot self-register.

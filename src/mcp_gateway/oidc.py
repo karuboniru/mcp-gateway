@@ -24,9 +24,8 @@ ONBOARDING = "/ui/onboarding"
 SETTING = "oidc"
 FLOW_TTL = 600
 MAX_FLOWS = 256
-# RS256 is the default ID token signing algorithm in OIDC Core. ES256 is
-# supported for clients registered with providers using elliptic-curve keys.
-SIGNING_ALGS = ("RS256", "ES256")
+# Intersect with provider discovery before accepting an ID token.
+SIGNING_ALGS = ("RS256", "ES256", "ES384", "ES512")
 
 
 class ProviderInput(BaseModel):
@@ -143,7 +142,7 @@ async def _discovery(issuer: str) -> dict:
         a for a in SIGNING_ALGS if isinstance(advertised, list) and a in advertised
     ]
     if not metadata["algorithms"]:
-        raise OIDCError("The provider must support RS256 or ES256 signed ID tokens.")
+        raise OIDCError(f"Supported ID token signing algorithms are {', '.join(SIGNING_ALGS)}.")
     return metadata
 
 
