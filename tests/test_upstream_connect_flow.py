@@ -387,7 +387,7 @@ async def test_google_calendar_discovery(
         if url == "https://calendarmcp.googleapis.com/.well-known/oauth-protected-resource/mcp/v1":
             return httpx2.Response(200, json={
                 "resource": server, "authorization_servers": [issuer + "/"],
-                "scopes_supported": [scope],
+                "scopes_supported": ["https://www.googleapis.com/auth/calendar", scope],
             })
         if url == issuer + "/.well-known/oauth-authorization-server":
             return httpx2.Response(404)

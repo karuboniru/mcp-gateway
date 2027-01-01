@@ -468,6 +468,11 @@ class BackendManager:
         ):
             client_metadata_url = f"{public_url}{CLIENT_METADATA_PATH}"
 
+        async def configured_scopes(_offered: list[str]) -> list[str]:
+            # The SDK replaces client_metadata.scope during discovery. In
+            # particular Google's scopes_supported is a catalog, not a grant.
+            return list(backend.auth.scopes or [])
+
         provider = JsonTokenOAuthClientProvider(
             server_url=backend.url,
             client_metadata=client_metadata,
@@ -475,6 +480,7 @@ class BackendManager:
             redirect_handler=self._make_redirect_handler(name),
             callback_handler=self._make_callback_handler(name),
             client_metadata_url=client_metadata_url,
+            select_scopes=configured_scopes if scopes else None,
         )
         self._oauth_providers[name] = provider
         logger.debug(

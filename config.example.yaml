@@ -67,7 +67,7 @@ backends:
     url: https://api.githubcopilot.com/mcp/
     auth:
       type: oauth
-      # scopes: ["repo"]        # optional: scopes to request
+      # scopes: ["repo"]        # optional: request only these scopes, even on step-up
       # prefer_dcr: true        # skip CIMD even if the AS supports it
       # GitHub's authorization server supports neither CIMD nor Dynamic
       # Client Registration, so automatic discovery fails with a 404 on
