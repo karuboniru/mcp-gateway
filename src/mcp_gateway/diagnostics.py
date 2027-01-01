@@ -60,7 +60,7 @@ def trace_http() -> Iterator[list[dict[str, Any]]]:
 
 
 def strip_query(url: str) -> str:
-    return str(httpx2.URL(url).copy_with(query=None, fragment=None))
+    return str(httpx2.URL(url).copy_with(username=None, password=None, query=None, fragment=None))
 
 
 async def _record_response(response: httpx2.Response) -> None:

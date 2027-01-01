@@ -95,3 +95,13 @@ async def test_backend_url_query_secret_not_logged(run_server, caplog):
     leaked = [f"{r.name}: {r.getMessage()}" for r in caplog.records if SECRET in r.getMessage()]
     assert not leaked, leaked
     assert SECRET not in caplog.text
+
+
+def test_callback_query_is_removed_without_breaking_uvicorn_formatter():
+    record = logging.LogRecord(
+        "uvicorn.access", logging.INFO, __file__, 1, '%s - "%s %s HTTP/%s" %d',
+        ("local", "GET", f"/auth/oidc/callback?code={SECRET}", "1.1", 303), None,
+    )
+    assert StripUrlQueryFilter().filter(record)
+    assert record.getMessage() == 'local - "GET /auth/oidc/callback HTTP/1.1" 303'
+    assert strip_query("https://user:secret@host/mcp?k=1") == "https://host/mcp"

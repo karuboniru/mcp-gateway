@@ -43,6 +43,13 @@ class StripUrlQueryFilter(logging.Filter):
     """
 
     def filter(self, record: logging.LogRecord) -> bool:
+        # Uvicorn formats origin-relative paths and expects its five arguments
+        # intact. Strip the query before either its own or a root handler runs.
+        if (record.name == "uvicorn.access" and isinstance(record.args, tuple)
+                and len(record.args) == 5):
+            client, method, path, version, status = record.args
+            record.args = (client, method, str(path).partition("?")[0], version, status)
+            return True
         try:
             message = record.getMessage()
         except Exception:  # noqa: BLE001 - leave a malformed record to the handler
@@ -62,7 +69,7 @@ HTTP_CLIENT_LOGGERS = ("httpx2", "httpx")
 
 def install_url_query_filters() -> None:
     """Attach :class:`StripUrlQueryFilter` to the HTTP client loggers (idempotent)."""
-    for name in HTTP_CLIENT_LOGGERS:
+    for name in (*HTTP_CLIENT_LOGGERS, "uvicorn.access"):
         logger = logging.getLogger(name)
         if not any(isinstance(f, StripUrlQueryFilter) for f in logger.filters):
             logger.addFilter(StripUrlQueryFilter())
