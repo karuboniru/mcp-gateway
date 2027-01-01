@@ -34,6 +34,9 @@ original probe with the freshly-issued token -- is never sent for real.
 from __future__ import annotations
 
 import asyncio
+import time
+from contextlib import nullcontext
+from unittest.mock import AsyncMock
 from urllib.parse import parse_qs, urlparse
 
 import httpx2
@@ -383,6 +386,8 @@ async def test_google_calendar_discovery(
     def handler(request):
         url = str(request.url)
         if url == server:
+            if request.headers.get("authorization") == "Bearer refreshed":
+                return httpx2.Response(200)
             return httpx2.Response(401)
         if url == "https://calendarmcp.googleapis.com/.well-known/oauth-protected-resource/mcp/v1":
             return httpx2.Response(200, json={
@@ -402,6 +407,13 @@ async def test_google_calendar_discovery(
             })
         assert url == token_url
         exchanges.append(url)
+        fields = parse_qs(request.content.decode())
+        if fields["grant_type"] == ["refresh_token"]:
+            assert fields["refresh_token"] == ["mock-refresh"]
+            return httpx2.Response(200, json={
+                "access_token": "refreshed", "token_type": "Bearer", "expires_in": 3600,
+            })
+        assert fields["grant_type"] == ["authorization_code"]
         return httpx2.Response(200, json={
             "access_token": "mock-token", "refresh_token": "mock-refresh",
             "token_type": "Bearer", "expires_in": 3600,
@@ -422,27 +434,45 @@ async def test_google_calendar_discovery(
         provider.context.callback_handler = callback
         return provider
 
-    provider = new_provider()
     real_client = httpx2.AsyncClient
     monkeypatch.setattr(
         upstream.httpx2, "AsyncClient",
         lambda **kw: real_client(transport=httpx2.MockTransport(handler), **kw),
     )
     if error:
+        provider = new_provider()
         with pytest.raises(OAuthFlowError, match=error):
             await _drive_interactive_reauth(provider)
         assert not exchanges
         return
 
-    await _drive_interactive_reauth(provider)
+    manager = upstream.BackendManager(config, storage)
+    monkeypatch.setattr(upstream, "probe_backend", AsyncMock())
+    url = await manager.start_connect("calendar", nullcontext())
+    await redirect(url)
+    params = parse_qs(urlparse(url).query)
+    assert params["access_type"] == ["offline"]
+    assert params["prompt"] == ["consent"]
+    assert params["code_challenge_method"] == ["S256"]
+    assert manager.deliver_callback("test-code", state, callback_issuer) == "calendar"
+    assert await manager.wait_connect_result("calendar") is None
     assert exchanges == [token_url]
     assert storage.get_upstream("calendar", "auth_metadata")["auth_server_url"] == issuer
+    provider = manager._build_oauth_provider("calendar", config.backends["calendar"])
     assert provider._select_authorization_server(["https://other.example/"]) == "https://other.example/"
     assert provider._select_authorization_server([issuer + "/tenant/"]) == issuer + "/tenant/"
+    stored = storage.get_upstream("calendar", "tokens")
+    stored["expires_at"] = time.time() - 60
+    storage.save_upstream("calendar", "tokens", stored)
     restarted = new_provider()
     await restarted._initialize()
     assert restarted.context.auth_server_url == issuer
-    assert str((await restarted._refresh_token()).url) == token_url
+    async with httpx2.AsyncClient(auth=restarted) as client:
+        assert (await client.get(server)).status_code == 200
+    assert exchanges == [token_url, token_url]
+    renewed = storage.get_upstream("calendar", "tokens")
+    assert renewed["refresh_token"] == "mock-refresh"
+    assert renewed["expires_at"] > time.time()
 
 
 async def test_replace_during_discovery_releases_waiter_and_rolls_back_on_failure(
@@ -497,7 +527,7 @@ async def test_cancel_during_token_exchange_does_not_detach_replacement(storage,
         await asyncio.Event().wait()
 
     monkeypatch.setattr(upstream, "_drive_interactive_reauth", authorize)
-    await manager.start_connect("up", client)
+    assert await manager.start_connect("up", client) == "https://idp.example/?state=first"
     assert manager.deliver_callback("code", "first") == "up"
     waiter = asyncio.create_task(manager.wait_connect_result("up"))
     await asyncio.wait_for(exchanging.wait(), 2)

@@ -519,6 +519,14 @@ class BackendManager:
                     f"Backend '{backend}' requires authorization. "
                     f"Open {self.config.server.public_url}/ui/backends to connect it."
                 )
+            # Google needs offline access and renewed consent to issue a
+            # refresh token for an existing grant. Only change interactive
+            # upstream redirects to Google's exact authorization endpoint.
+            if authorization_url.partition("?")[0] == "https://accounts.google.com/o/oauth2/v2/auth":
+                url = httpx2.URL(authorization_url)
+                authorization_url = str(
+                    url.copy_merge_params({"access_type": "offline", "prompt": "consent"})
+                )
             state = parse_qs(urlparse(authorization_url).query).get("state", [None])[0]
             flow.state = state
             if state is not None:
