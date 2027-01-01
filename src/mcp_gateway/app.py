@@ -10,6 +10,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
+from mcp_gateway.backend_admin import BackendAdmin, build_backend_router, load_web_backends
 from mcp_gateway.config import GatewayConfig, load_config
 from mcp_gateway.gateway import build_gateway
 from mcp_gateway.oauth_server import GatewayOAuthProvider
@@ -77,6 +78,9 @@ def create_app(config: GatewayConfig | str) -> FastAPI:
 
     logger.debug("Opening storage at %s", config.storage.path)
     storage = Storage(config.storage.path, config.auth.encryption_key)
+    # Keep caller-owned YAML models independent of mutable web records.
+    config = config.model_copy(update={"backends": config.backends.copy()})
+    records = load_web_backends(config, storage)
     provider = GatewayOAuthProvider(config, storage)
     manager = BackendManager(config, storage)
 
@@ -128,6 +132,7 @@ def create_app(config: GatewayConfig | str) -> FastAPI:
     app.state.oauth_provider = provider
     app.state.backend_manager = manager
     app.state.backend_clients = clients
+    app.state.backend_admin = BackendAdmin(app.state, mcp, records)
     app.state.sessions = SessionManager(
         session_secret, config.auth.login_session_expiry_seconds, storage
     )
@@ -181,6 +186,7 @@ def create_app(config: GatewayConfig | str) -> FastAPI:
         return response
 
     app.include_router(build_auth_router())
+    app.include_router(build_backend_router())
     app.include_router(build_oidc_router())
     app.include_router(build_oauth_router())
     app.include_router(build_ui_router())

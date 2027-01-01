@@ -198,15 +198,23 @@ class GatewayOAuthProvider(OAuthProvider):
     def enabled_backends(self) -> list[str]:
         return [name for name, backend in self.config.backends.items() if backend.enabled]
 
-    def allowed_backends(self, subject: str, client_id: str) -> set[str]:
+    def allowed_backends(
+        self, subject: str, client_id: str, *, for_consent: bool = False
+    ) -> set[str]:
         selected = self.storage.get_allowed_backends(subject, client_id)
         enabled = set(self.enabled_backends())
-        return enabled if selected is None else enabled.intersection(selected)
+        if selected is None:
+            if for_consent:
+                return enabled
+            # Legacy client grants predate the UI. Keep their YAML access,
+            # but never extend it to new web-managed destinations implicitly.
+            return {name for name in enabled if self.config.backends[name]._credential_key is None}
+        return enabled.intersection(selected)
 
     def selection_info(self, subject: str, client_id: str) -> dict[str, list[str]]:
         return {
             "backends": self.enabled_backends(),
-            "selected_backends": sorted(self.allowed_backends(subject, client_id)),
+            "selected_backends": sorted(self.allowed_backends(subject, client_id, for_consent=True)),
         }
 
     def save_selection(self, subject: str, client_id: str, names: list[str]) -> None:
@@ -242,7 +250,9 @@ class GatewayOAuthProvider(OAuthProvider):
         if approve:
             # An older UI may omit the selection. Never widen an existing grant.
             if selected_backends is None:
-                selected_backends = sorted(self.allowed_backends(subject, txn["client_id"]))
+                selected_backends = sorted(
+                    self.allowed_backends(subject, txn["client_id"], for_consent=True)
+                )
             self.save_selection(subject, txn["client_id"], selected_backends)
         self.storage.delete_txn(txn_id)
 

@@ -44,7 +44,9 @@ class ClientSelection(BaseModel):
 
 
 def _session_user(request: Request) -> str | None:
-    return get_state(request).sessions.validate(request.cookies.get(SESSION_COOKIE))
+    state = get_state(request)
+    username = state.sessions.validate(request.cookies.get(SESSION_COOKIE))
+    return username if any(u.username == username for u in state.config.auth.users) else None
 
 
 def _require_session(request: Request) -> str:
@@ -155,7 +157,8 @@ def build_auth_router() -> APIRouter:
         return {
             "client_id": client_id,
             "client_name": record.get("client_name"),
-            **provider.selection_info(user, client_id),
+            "backends": provider.enabled_backends(),
+            "selected_backends": sorted(provider.allowed_backends(user, client_id)),
         }
 
     @router.post("/client")
@@ -166,11 +169,6 @@ def build_auth_router() -> APIRouter:
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"ok": True}
-
-    @router.get("/backends")
-    async def backends(request: Request):
-        _require_session(request)
-        return get_state(request).backend_manager.backend_status()
 
     @router.post("/backends/{name}/disconnect")
     async def disconnect(name: str, request: Request):

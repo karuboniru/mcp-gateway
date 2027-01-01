@@ -17,6 +17,7 @@ if TYPE_CHECKING:
     from fastmcp import Client
     from starlette.requests import Request
 
+    from mcp_gateway.backend_admin import BackendAdmin
     from mcp_gateway.config import GatewayConfig
     from mcp_gateway.oauth_server import GatewayOAuthProvider
     from mcp_gateway.ratelimit import RateLimiter
@@ -32,6 +33,7 @@ class GatewayState(State):
     storage: Storage
     oauth_provider: GatewayOAuthProvider
     backend_manager: BackendManager
+    backend_admin: BackendAdmin
     backend_clients: dict[str, Client]
     sessions: SessionManager
     login_limiter: RateLimiter
