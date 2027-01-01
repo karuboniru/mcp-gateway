@@ -187,3 +187,22 @@ def test_backend_selection_persists_per_subject_and_client(tmp_path):
         assert storage.get_allowed_backends("bob", "a") is None
     finally:
         storage.close()
+
+
+def test_login_method_and_encrypted_settings(tmp_path):
+    storage = Storage(tmp_path / "settings.db", "key")
+    try:
+        sessions = SessionManager("test", 3600, storage)
+        local = sessions.create("admin")
+        oidc = sessions.create("admin", method="oidc")
+        assert sessions.is_local(local) and not sessions.is_local(oidc)
+        assert sessions.validate(oidc) == "admin"
+        sessions.revoke(local)
+        assert not sessions.is_local(local)
+        storage.set_setting("example", {"secret": "hidden-value"})
+        assert "hidden-value" not in storage._meta_get("setting:example")
+        assert storage.get_setting("example") == {"secret": "hidden-value"}
+        storage.set_setting("example", None)
+        assert storage.get_setting("example") is None
+    finally:
+        storage.close()

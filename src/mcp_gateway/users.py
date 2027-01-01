@@ -71,26 +71,33 @@ class SessionManager:
         self.max_age_seconds = max_age_seconds
         self._storage = storage
 
-    def create(self, username: str) -> str:
+    def create(self, username: str, *, method: str = "local") -> str:
         session_id = secrets.token_urlsafe(24)
         return self._serializer.dumps(
-            json.dumps({"u": username, "t": time.time(), "sid": session_id})
+            json.dumps({"u": username, "t": time.time(), "sid": session_id, "method": method})
         )
 
     def validate(self, cookie_value: str | None) -> str | None:
-        """Return the logged-in username, or None."""
+        return self._payload(cookie_value).get("u") or None
+
+    def is_local(self, cookie_value: str | None) -> bool:
+        payload = self._payload(cookie_value)
+        return bool(payload) and payload.get("method", "local") == "local"
+
+    def _payload(self, cookie_value: str | None) -> dict:
+        """Read a valid, unrevoked session or return an empty mapping."""
         if not cookie_value:
-            return None
+            return {}
         try:
             payload = json.loads(
                 self._serializer.loads(cookie_value, max_age=self.max_age_seconds)
             )
         except (BadSignature, ValueError):
-            return None
+            return {}
         session_id = payload.get("sid")
         if session_id and self._storage.is_session_revoked(session_id):
-            return None
-        return payload.get("u") or None
+            return {}
+        return payload
 
     def revoke(self, cookie_value: str | None) -> None:
         """Invalidate the session carried by this cookie, if any (logout)."""

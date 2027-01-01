@@ -230,6 +230,25 @@ class Storage:
             )
             self._conn.commit()
 
+    def get_setting(self, name: str) -> dict[str, Any] | None:
+        value = self._meta_get(f"setting:{name}")
+        return None if value is None else self._decrypt_json(value.encode())
+
+    def set_setting(self, name: str, value: dict[str, Any] | None) -> None:
+        with self._lock, self._conn:
+            self._write_setting(name, value)
+
+    def _write_setting(self, name: str, value: dict[str, Any] | None) -> None:
+        key = f"setting:{name}"
+        if value is None:
+            self._conn.execute("DELETE FROM meta WHERE key=?", (key,))
+        else:
+            self._conn.execute(
+                "INSERT INTO meta(key,value) VALUES(?,?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (key, self._encrypt_json(value).decode()),
+            )
+
     def get_or_create_secret(self, name: str, nbytes: int = 32) -> str:
         """Stable random secret persisted (encrypted) in the database."""
         existing = self._meta_get(name)
