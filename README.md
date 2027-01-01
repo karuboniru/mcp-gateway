@@ -75,13 +75,13 @@ building from source is only needed if you want to change the code.
   handshake-only backends and vice versa
 - **Skills** (the MCP Skills extension, SEP-2640) from backends that offer them are
   forwarded: the gateway advertises the extension and answers `skills/list` /
-  `skills/get` with every backend's skills under its namespace, e.g.
+  `skills/get` with each selected backend's skills under its namespace, e.g.
   `skill://github/issue-triage/SKILL.md`. Skill files are plain resources, so clients
   without Skills support can still read them by URI. Discovery needs the `2026-07-28`
   protocol on both legs (handshake-only backends contribute no skills), skills with a
   `"dynamic"` file list are skipped, and unlike tool lists the result is not cached:
-  each `skills/list` asks every backend, and an unreachable one is skipped
-- Built-in `gateway_status` tool
+  each `skills/list` asks every selected backend, and an unreachable one is skipped
+- Built-in `gateway_status` and `gateway_manage_backends` tools
 
 ## Quick start
 
@@ -139,6 +139,25 @@ Add `https://mcp.example.com/mcp` as a custom connector. The browser redirect to
 > lists no tools until **Refresh tool list** is clicked. Run a current image; in the
 > logs, `POST /mcp … 400` from Claude's addresses with no `Created new transport`
 > line just before it is the signature.
+
+### Choose backends for an MCP client
+
+On the OAuth consent screen, select the backends this client can access. All
+enabled backends start checked on first use. Clear every box to keep only the
+gateway tools. The gateway saves the selection for the signed-in username and
+OAuth client ID. Devices that share both identifiers share the selection.
+
+To change access later, ask your agent to call `gateway_manage_backends` and
+show you the returned link. Open it within 15 minutes, sign in as the same user,
+and save your changes. The tool only generates a link. The next MCP request
+uses the new selection, including calls to previously listed tools. Refresh the
+client's tool list if it still displays old entries.
+
+Saved selections exclude newly configured backends until you add them. Existing
+clients upgraded from a version without selections retain access to all enabled
+backends until you save their first selection. Backend OAuth credentials remain
+shared across gateway users. Only give local logins to trusted operators who
+may manage those connections.
 
 ### Connect OAuth backends
 
@@ -306,6 +325,7 @@ mcp-gateway run -c config.yaml --log-level debug
 | `/.well-known/oauth-authorization-server`     | RFC 8414 AS metadata (+ OIDC alias)            |
 | `/authorize`, `/token`, `/register`, `/revoke`| OAuth 2.1 endpoints (PKCE, DCR, revocation)    |
 | `/ui/authorize`                               | login + consent (Svelte 5)                     |
+| `/ui/client?grant=…`                          | signed-in client access editor                 |
 | `/ui/backends`                                | backend connection status / connect / disconnect |
 | `/oauth/client-metadata.json`                 | the gateway's own CIMD document (upstream leg) |
 | `/oauth/connect/<backend>`, `/oauth/callback` | upstream OAuth connect flow                    |
