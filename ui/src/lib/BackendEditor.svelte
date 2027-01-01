@@ -198,7 +198,7 @@
         id="backend-name"
         bind:value={name}
         readonly={Boolean(original)}
-        pattern="[A-Za-z0-9][A-Za-z0-9_\-]{0,63}"
+        pattern="[A-Za-z0-9][A-Za-z0-9_\-]*"
         maxlength="64"
         required
       />
