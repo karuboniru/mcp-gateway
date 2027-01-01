@@ -150,7 +150,10 @@ or OAuth, or choose **None**. Use HTTPS for remote servers. Browser-managed URLs
 cannot contain credentials, queries or fragments. Keep secrets in the credential
 fields. Saved tokens, header values and client secrets are never prefilled.
 
-Web changes take effect without a restart. Disabling a backend preserves its
+Web changes take effect without a restart. Saving an edit, disabling or deleting a
+backend cancels its pending OAuth connection. A callback from the cancelled
+attempt cannot complete a new connection, even if you reuse the backend name.
+Failed edits leave the pending connection intact. Disabling a backend preserves its
 credentials and selections. Deleting it or changing its URL removes its saved
 client grants. Reconnect OAuth after changing credentials or the target. Ask
 an existing client to call `gateway_manage_backends` to add the new server.

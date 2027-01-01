@@ -12,10 +12,8 @@
   let username = $state(null);
   let backends = $state([]);
   let loading = $state(true);
-  // Name of the backend currently starting a connect flow, if any -- greys
-  // out and spins that one button while we wait on /oauth/connect. Cleared
-  // on failure; left set on success since the page navigates away anyway.
-  let connecting = $state(null);
+  // Only the current attempt may navigate away from the editor or display an error.
+  let connecting = $state.raw(null);
   // Name of the backend whose connection-test modal is open, if any.
   let testing = $state(null);
   let editor = $state(null);
@@ -98,14 +96,17 @@
 
   async function connect(name) {
     error = '';
-    connecting = name;
+    const attempt = { name };
+    connecting = attempt;
     try {
       const { authorize_url } = await api.connect(name);
+      if (connecting !== attempt) return;
       // Success leaves the page via a real navigation to the upstream
       // authorization server; failure stays put and shows a dismissible
       // banner instead of round-tripping through a server redirect.
       window.location.href = authorize_url;
     } catch (e) {
+      if (connecting !== attempt) return;
       connecting = null;
       if (e.status === 401) {
         window.location.href = `/ui/backends?login_next=connect:${encodeURIComponent(name)}`;
@@ -116,6 +117,7 @@
   }
 
   async function logout() {
+    connecting = null;
     signingOut = true;
     error = '';
     try {
@@ -160,6 +162,7 @@
   }
 
   async function changeBackend(name, action, message) {
+    if (connecting?.name === name) connecting = null;
     pending = name;
     error = '';
     notice = '';
@@ -274,26 +277,26 @@
                 {#if b.connected}
                   <button
                     class="secondary small"
-                    disabled={connecting === b.name || pending !== null || signingOut}
+                    disabled={connecting?.name === b.name || pending !== null || signingOut}
                     onclick={() => disconnect(b.name)}
                   >
                     Disconnect
                   </button>
                   <button
                     class="secondary small"
-                    disabled={connecting === b.name || pending !== null || signingOut}
+                    disabled={connecting?.name === b.name || pending !== null || signingOut}
                     onclick={() => connect(b.name)}
                   >
-                    {#if connecting === b.name}<span class="spinner-icon"></span>Reconnecting…{:else}Reconnect{/if}
+                    {#if connecting?.name === b.name}<span class="spinner-icon"></span>Reconnecting…{:else}Reconnect{/if}
                   </button>
                 {:else}
                   <button
                     class="primary small"
                     style="margin-top: 0; width: auto"
-                    disabled={connecting === b.name || pending !== null || signingOut}
+                    disabled={connecting?.name === b.name || pending !== null || signingOut}
                     onclick={() => connect(b.name)}
                   >
-                    {#if connecting === b.name}<span class="spinner-icon"></span>Connecting…{:else}Connect{/if}
+                    {#if connecting?.name === b.name}<span class="spinner-icon"></span>Connecting…{:else}Connect{/if}
                   </button>
                 {/if}
               {/if}
@@ -309,15 +312,18 @@
               <button
                 class="secondary small"
                 aria-label={`Edit ${b.name}`}
-                disabled={pending !== null || signingOut || connecting === b.name}
-                onclick={() => (editor = { backend: b })}
+                disabled={pending !== null || signingOut}
+                onclick={() => {
+                  if (connecting?.name === b.name) connecting = null;
+                  editor = { backend: b };
+                }}
               >
                 Edit
               </button>
               <button
                 class="secondary small"
                 aria-label={`${b.enabled ? 'Disable' : 'Enable'} ${b.name}`}
-                disabled={pending !== null || signingOut || connecting === b.name}
+                disabled={pending !== null || signingOut}
                 onclick={() => toggleBackend(b)}
               >
                 {b.enabled ? 'Disable' : 'Enable'}
@@ -325,7 +331,7 @@
               <button
                 class="secondary small delete"
                 aria-label={`Delete ${b.name}`}
-                disabled={pending !== null || signingOut || connecting === b.name}
+                disabled={pending !== null || signingOut}
                 onclick={() => deleteBackend(b.name)}
               >
                 Delete
