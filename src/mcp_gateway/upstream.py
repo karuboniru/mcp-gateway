@@ -120,6 +120,16 @@ class JsonTokenOAuthClientProvider(OAuthClientProvider):
     succeeded (an ``access_token=...&token_type=bearer`` body, not an error).
     """
 
+    def _select_authorization_server(self, advertised: list[str]) -> str:
+        # Google's MCP resource metadata advertises the slash form, but its
+        # discovery document identifies the issuer without it. Choose Google's
+        # published issuer before discovery so SDK metadata, token binding and
+        # callback checks all use the same exact string.
+        server = super()._select_authorization_server(advertised)
+        if server == "https://accounts.google.com/":
+            return "https://accounts.google.com"
+        return server
+
     async def _exchange_token_authorization_code(self, *args: Any, **kwargs: Any):
         request = await super()._exchange_token_authorization_code(*args, **kwargs)
         request.headers["accept"] = "application/json"

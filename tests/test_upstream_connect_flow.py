@@ -345,3 +345,101 @@ async def test_drive_interactive_reauth_follows_redirects(storage, monkeypatch):
     await _drive_interactive_reauth(provider)
 
     assert provider.context.current_tokens.access_token == "at-after-redirect"
+
+
+@pytest.mark.parametrize(
+    ("metadata_issuer", "callback_issuer", "error"),
+    [
+        ("https://accounts.google.com", "https://accounts.google.com", None),
+        ("https://accounts.google.com/tenant", None, "metadata issuer mismatch"),
+        ("https://accounts.google.com", "https://accounts.google.com/", "response iss mismatch"),
+        ("https://accounts.google.com", None, "missing iss"),
+    ],
+)
+async def test_google_calendar_discovery(
+    storage, monkeypatch, metadata_issuer, callback_issuer, error
+):
+    """Calendar's PRM adds a slash that Google's own issuer and callback omit."""
+    from mcp.client.auth import OAuthFlowError
+
+    server = "https://calendarmcp.googleapis.com/mcp/v1"
+    issuer = "https://accounts.google.com"
+    token_url = "https://oauth2.googleapis.com/token"
+    scope = "https://www.googleapis.com/auth/calendar.readonly"
+    state = None
+    exchanges = []
+
+    async def redirect(url):
+        nonlocal state
+        assert url.startswith(issuer + "/o/oauth2/v2/auth?")
+        params = parse_qs(urlparse(url).query)
+        assert params["client_id"] == ["calendar-client"]
+        assert params["scope"] == [scope]
+        state = params["state"][0]
+
+    async def callback():
+        return AuthorizationCodeResult(code="test-code", state=state, iss=callback_issuer)
+
+    def handler(request):
+        url = str(request.url)
+        if url == server:
+            return httpx2.Response(401)
+        if url == "https://calendarmcp.googleapis.com/.well-known/oauth-protected-resource/mcp/v1":
+            return httpx2.Response(200, json={
+                "resource": server, "authorization_servers": [issuer + "/"],
+                "scopes_supported": [scope],
+            })
+        if url == issuer + "/.well-known/oauth-authorization-server":
+            return httpx2.Response(404)
+        if url == issuer + "/.well-known/openid-configuration":
+            return httpx2.Response(200, json={
+                "issuer": metadata_issuer,
+                "authorization_endpoint": issuer + "/o/oauth2/v2/auth",
+                "token_endpoint": token_url,
+                "response_types_supported": ["code"],
+                "code_challenge_methods_supported": ["S256"],
+                "authorization_response_iss_parameter_supported": True,
+            })
+        assert url == token_url
+        exchanges.append(url)
+        return httpx2.Response(200, json={
+            "access_token": "mock-token", "refresh_token": "mock-refresh",
+            "token_type": "Bearer", "expires_in": 3600,
+        })
+
+    from tests.conftest import gateway_config
+
+    config = gateway_config(8000, {"calendar": {
+        "url": server,
+        "auth": {"type": "oauth", "client_id": "calendar-client",
+                 "client_secret": "mock-secret", "scopes": [scope]},
+    }})
+
+    def new_provider():
+        manager = upstream.BackendManager(config, storage)
+        provider = manager._build_oauth_provider("calendar", config.backends["calendar"])
+        provider.context.redirect_handler = redirect
+        provider.context.callback_handler = callback
+        return provider
+
+    provider = new_provider()
+    real_client = httpx2.AsyncClient
+    monkeypatch.setattr(
+        upstream.httpx2, "AsyncClient",
+        lambda **kw: real_client(transport=httpx2.MockTransport(handler), **kw),
+    )
+    if error:
+        with pytest.raises(OAuthFlowError, match=error):
+            await _drive_interactive_reauth(provider)
+        assert not exchanges
+        return
+
+    await _drive_interactive_reauth(provider)
+    assert exchanges == [token_url]
+    assert storage.get_upstream("calendar", "auth_metadata")["auth_server_url"] == issuer
+    assert provider._select_authorization_server(["https://other.example/"]) == "https://other.example/"
+    assert provider._select_authorization_server([issuer + "/tenant/"]) == issuer + "/tenant/"
+    restarted = new_provider()
+    await restarted._initialize()
+    assert restarted.context.auth_server_url == issuer
+    assert str((await restarted._refresh_token()).url) == token_url
