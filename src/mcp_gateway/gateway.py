@@ -24,6 +24,7 @@ from fastmcp.server import create_proxy
 from fastmcp.server.dependencies import fastmcp_request_ctx, get_access_token, get_http_request
 from fastmcp.server.middleware import Middleware
 from fastmcp.server.providers import Provider
+from fastmcp.skills.extension import SkillsExtension
 from mcp.types import DiscoverResult, Icon, ToolAnnotations
 
 from mcp_gateway.config import GatewayConfig
@@ -120,9 +121,17 @@ class _GatewayServer(FastMCP):
     def providers(self, providers: list[Provider]) -> None:
         self._registered_providers = providers
 
-    def mount_backend(self, proxy: FastMCP, name: str) -> None:
-        self.mount(proxy, namespace=name)
-        self._mounts[self.providers[-1]] = name
+    def set_backend(self, name: str, client: Client | None) -> None:
+        """Replace one proxy on the event loop without interrupting unrelated sessions."""
+        old = next((p for p, key in self._mounts.items() if key == name), None)
+        if client is not None:
+            _require_no_header_forwarding(name, client)
+            proxy = create_proxy(client, name=f"proxy-{name}", mask_error_details=True, skills=True)
+            self.mount(proxy, namespace=name)
+            self._mounts[self.providers[-1]] = name
+        if old is not None:
+            self._registered_providers.remove(old)
+            del self._mounts[old]
 
     @property
     def selected_backends(self) -> set[str]:
@@ -167,8 +176,8 @@ class BackendInstructionsMiddleware(Middleware):
         self._ttl = ttl
         self._failure_ttl = failure_ttl
         self._timeout = timeout
-        # name -> (instructions or None, monotonic expiry)
-        self._cache: dict[str, tuple[str | None, float]] = {}
+        # client -> (instructions or None, monotonic expiry)
+        self._cache: dict[Client, tuple[str | None, float]] = {}
         self._lock = asyncio.Lock()
 
     async def _read(self, name: str, client: Client) -> tuple[str | None, bool]:
@@ -193,19 +202,22 @@ class BackendInstructionsMiddleware(Middleware):
 
     async def _backend_instructions(self) -> dict[str, str]:
         allowed = self._server.selected_backends
-        names = [name for name in self._clients if name in allowed]
         async with self._lock:
+            # A name can be retargeted while a discovery request is in flight.
+            # Key cached instructions by the actual client, never just its name.
+            clients = {n: c for n, c in self._clients.items() if n in allowed}
             now = time.monotonic()
-            stale = [n for n in names if self._cache.get(n, (None, 0.0))[1] <= now]
-            if stale:
-                results = await asyncio.gather(*(self._read(n, self._clients[n]) for n in stale))
-                now = time.monotonic()
-                for name, (text, ok) in zip(stale, results, strict=True):
-                    self._cache[name] = (text, now + (self._ttl if ok else self._failure_ttl))
+            live = set(self._clients.values())
+            self._cache = {c: v for c, v in self._cache.items() if c in live and v[1] > now}
+            stale = [(n, c) for n, c in clients.items() if c not in self._cache]
+            results = await asyncio.gather(*(self._read(n, c) for n, c in stale))
+            for (_, client), (text, ok) in zip(stale, results, strict=True):
+                ttl = self._ttl if ok else self._failure_ttl
+                self._cache[client] = (text, time.monotonic() + ttl)
             return {
                 name: text.strip()
-                for name in names
-                if (text := self._cache[name][0]) and text.strip()
+                for name, client in clients.items()
+                if (text := self._cache[client][0]) and text.strip()
             }
 
     async def _merged(self, base: str | None) -> str | None:
@@ -235,7 +247,7 @@ def build_gateway(
     provider: GatewayOAuthProvider,
     manager: BackendManager,
     clients: dict[str, Client],
-) -> FastMCP:
+) -> _GatewayServer:
     mcp = _GatewayServer(
         name="MCP Gateway",
         instructions=(
@@ -289,30 +301,10 @@ def build_gateway(
         """Get the URL where the signed-in user can change which backends this client can use."""
         return provider.management_url(*_caller())
 
-    mounted: dict[str, Client] = {}
-    for name, backend in config.backends.items():
-        if not backend.enabled:
-            logger.info("Backend %s is disabled; skipping", name)
-            continue
-        _require_no_header_forwarding(name, clients[name])
-        # skills=True forwards the backend's Skills discovery (SEP-2640
-        # ``skills/list`` / ``skills/get``) and makes the gateway advertise the
-        # extension. The skill files themselves are ordinary resources and are
-        # proxied either way; entries are rewritten under the namespace, e.g.
-        # ``skill://<name>/<skill>/SKILL.md``. Backends without skills, or that
-        # only speak the handshake era, contribute none. Keep the proxy mounted
-        # (not ``add_provider(..., namespace=...)``): a namespaced ProxyProvider
-        # silently drops skills discovery.
-        proxy = create_proxy(
-            clients[name], name=f"proxy-{name}", mask_error_details=True, skills=True
-        )
-        mcp.mount_backend(proxy, name)
-        mounted[name] = clients[name]
-        logger.info(
-            "Mounted backend %s (%s, auth=%s)", name, strip_query(backend.url), backend.auth.type
-        )
-
-    if mounted:
-        mcp.add_middleware(BackendInstructionsMiddleware(mounted, mcp))
-
+    # Register before startup even when the first backend will be added via the UI.
+    mcp.add_extension(SkillsExtension())
+    for name, client in clients.items():
+        mcp.set_backend(name, client)
+        logger.info("Mounted backend %s (%s)", name, strip_query(config.backends[name].url))
+    mcp.add_middleware(BackendInstructionsMiddleware(clients, mcp))
     return mcp

@@ -461,7 +461,7 @@ class BackendManager:
         provider = JsonTokenOAuthClientProvider(
             server_url=backend.url,
             client_metadata=client_metadata,
-            storage=DbTokenStorage(self.storage, name, static_client_info),
+            storage=DbTokenStorage(self.storage, backend._credential_key or name, static_client_info),
             redirect_handler=self._make_redirect_handler(name),
             callback_handler=self._make_callback_handler(name),
             client_metadata_url=client_metadata_url,
@@ -633,10 +633,20 @@ class BackendManager:
                 self._flows_by_state.pop(flow.state, None)
         return result
 
+    def has_pending_connect(self, name: str) -> bool:
+        flow = self._flows_by_backend.get(name)
+        return bool(flow and flow.task and not flow.task.done())
+
+    def forget_provider(self, name: str) -> None:
+        self._oauth_providers.pop(name, None)
+        flow = self._flows_by_backend.pop(name, None)
+        if flow and flow.state:
+            self._flows_by_state.pop(flow.state, None)
+
     def disconnect(self, name: str) -> None:
         """Drop stored upstream credentials for a backend."""
         logger.info("Backend %s: disconnecting (dropping stored upstream credentials)", name)
-        self.storage.delete_upstream(name)
+        self.storage.delete_upstream(self.config.backends[name]._credential_key or name)
         provider = self._oauth_providers.get(name)
         if provider is not None:
             provider.context.clear_tokens()
@@ -654,13 +664,13 @@ class BackendManager:
         for name, backend in self.config.backends.items():
             entry: dict[str, Any] = {
                 "name": name,
-                "url": backend.url,
+                "url": diagnostics.strip_query(backend.url),
                 "enabled": backend.enabled,
                 "auth_type": backend.auth.type,
             }
             if backend.auth.type == "oauth":
-                tokens = self.storage.get_upstream(name, "tokens")
-                client_info = self.storage.get_upstream(name, "client_info")
+                tokens = self.storage.get_upstream(backend._credential_key or name, "tokens")
+                client_info = self.storage.get_upstream(backend._credential_key or name, "client_info")
                 entry["connected"] = tokens is not None
                 entry["has_refresh_token"] = bool(tokens and tokens.get("refresh_token"))
                 if backend.auth.client_id:
@@ -688,7 +698,7 @@ class BackendManager:
         if backend.auth.type == "none":
             return "No authentication configured"
         if backend.auth.type == "oauth":
-            tokens = self.storage.get_upstream(name, "tokens")
+            tokens = self.storage.get_upstream(backend._credential_key or name, "tokens")
             if tokens is None:
                 raise NotConnectedError(
                     f"Backend '{name}' has no stored OAuth tokens -- connect it first"

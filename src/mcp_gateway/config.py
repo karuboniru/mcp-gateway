@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, PrivateAttr, field_validator, model_validator
 
 _ENV_PATTERN = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
 
@@ -148,6 +148,9 @@ class BackendAuthConfig(BaseModel):
 class BackendConfig(BaseModel):
     """An upstream MCP server exposed through the gateway."""
 
+    # Web-managed targets use a separate credential namespace per configuration.
+    # A late refresh from a retired client must never reach its replacement.
+    _credential_key: str | None = PrivateAttr(default=None)
     url: str
     enabled: bool = True
     auth: BackendAuthConfig = Field(default_factory=BackendAuthConfig)

@@ -249,6 +249,27 @@ class Storage:
                 (key, self._encrypt_json(value).decode()),
             )
 
+    def save_web_backends(
+        self, records: dict[str, Any], *, retire: str | None, revoke: str | None
+    ) -> None:
+        """Commit a registry edit and retire the old target's credentials and grants together."""
+        with self._lock, self._conn:
+            self._write_setting("web_backends", records)
+            if retire:
+                self._conn.execute("DELETE FROM upstream_data WHERE backend=?", (retire,))
+            if revoke:
+                rows = self._conn.execute(
+                    "SELECT subject, client_id, selection FROM client_backends"
+                ).fetchall()
+                for subject, client_id, blob in rows:
+                    names = self._decrypt_json(blob)
+                    if revoke in names:
+                        names.remove(revoke)
+                        self._conn.execute(
+                            "UPDATE client_backends SET selection=? WHERE subject=? AND client_id=?",
+                            (self._encrypt_json(names), subject, client_id),
+                        )
+
     def get_or_create_secret(self, name: str, nbytes: int = 32) -> str:
         """Stable random secret persisted (encrypted) in the database."""
         existing = self._meta_get(name)
