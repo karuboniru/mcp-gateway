@@ -25,8 +25,17 @@ export const api = {
   login: (username, password) =>
     request('/auth/api/login', { method: 'POST', body: JSON.stringify({ username, password }) }),
   logout: () => request('/auth/api/logout', { method: 'POST' }),
-  consent: (txn_id, approve) =>
-    request('/auth/api/consent', { method: 'POST', body: JSON.stringify({ txn_id, approve }) }),
+  consent: (txn_id, approve, selected_backends) =>
+    request('/auth/api/consent', {
+      method: 'POST',
+      body: JSON.stringify({ txn_id, approve, selected_backends }),
+    }),
+  client: (grant) => request(`/auth/api/client?${new URLSearchParams({ grant })}`),
+  updateClient: (grant, selected_backends) =>
+    request('/auth/api/client', {
+      method: 'POST',
+      body: JSON.stringify({ grant, selected_backends }),
+    }),
   backends: () => request('/auth/api/backends'),
   disconnect: (name) =>
     request(`/auth/api/backends/${encodeURIComponent(name)}/disconnect`, { method: 'POST' }),

@@ -1,12 +1,13 @@
 <script>
   import { api } from '../lib/api.js';
+  import BackendSelection from '../lib/BackendSelection.svelte';
   import Login from '../lib/Login.svelte';
   import Logo from '../lib/Logo.svelte';
 
   const txnId = new URLSearchParams(window.location.search).get('txn');
 
   let txn = $state(null);
-  let username = $state(null);
+  let selectedBackends = $state([]);
   let loading = $state(true);
   let error = $state('');
   let busy = $state(false);
@@ -16,6 +17,8 @@
   });
 
   async function load() {
+    loading = true;
+    error = '';
     if (!txnId) {
       error = 'Missing authorization request. Start the connection from your MCP client again.';
       loading = false;
@@ -24,8 +27,9 @@
     try {
       const info = await api.txn(txnId);
       txn = info;
-      username = info.username;
+      selectedBackends = info.selected_backends ?? [];
     } catch (e) {
+      txn = null;
       error =
         e.status === 404
           ? 'This authorization request is unknown or has expired. Start the connection from your MCP client again.'
@@ -39,11 +43,15 @@
     busy = true;
     error = '';
     try {
-      const result = await api.consent(txnId, approve);
+      const result = await api.consent(txnId, approve, approve ? selectedBackends : undefined);
       window.location.href = result.redirect_to;
     } catch (e) {
-      error = e.message;
       busy = false;
+      if (e.status === 401) {
+        await load();
+      } else {
+        error = e.message;
+      }
     }
   }
 
@@ -56,8 +64,8 @@
     <div class="spinner">Loading…</div>
   {:else if !txn}
     <h1>Authorization request</h1>
-    <div class="error">{error}</div>
-  {:else if !username}
+    <div class="error" role="alert">{error}</div>
+  {:else if !txn.username}
     <div class="brand">
       <Logo size={32} />
       <h1>Sign in to MCP Gateway</h1>
@@ -65,17 +73,16 @@
     <p class="subtitle">
       <strong>{clientLabel}</strong> is requesting access to your MCP gateway.
     </p>
-    <Login onLogin={(name) => (username = name)} />
+    <Login onLogin={load} />
   {:else}
     <div class="brand">
       <Logo size={28} />
       <h1>Authorize access</h1>
     </div>
-    <p class="subtitle">Signed in as <strong>{username}</strong></p>
+    <p class="subtitle">Signed in as <strong>{txn.username}</strong></p>
 
     <p>
-      <strong>{clientLabel}</strong> wants to connect to your MCP gateway and use the tools of
-      all configured backends on your behalf.
+      Choose which MCP backends <strong>{clientLabel}</strong> can use on your behalf.
     </p>
 
     <div class="kv">
@@ -103,8 +110,10 @@
       </div>
     {/if}
 
+    <BackendSelection backends={txn.backends} bind:selected={selectedBackends} disabled={busy} />
+
     {#if error}
-      <div class="error">{error}</div>
+      <div class="error" role="alert">{error}</div>
     {/if}
 
     <div class="row" style="margin-top: 1.4rem">
