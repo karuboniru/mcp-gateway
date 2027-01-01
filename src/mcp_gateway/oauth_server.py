@@ -20,11 +20,13 @@ JSON API in ``web.py`` and finally calls :meth:`GatewayOAuthProvider.complete_au
 
 from __future__ import annotations
 
+import json
 import logging
 import secrets
 import time
 from typing import Any
 
+from cryptography.fernet import Fernet, InvalidToken
 from fastmcp.server.auth.auth import (
     AccessToken as FastMCPAccessToken,
 )
@@ -94,6 +96,8 @@ class GatewayOAuthProvider(OAuthProvider):
         )
         self.config = config
         self.storage = storage
+        # get_or_create_secret returns unpadded URL-safe base64 of 32 random bytes.
+        self._links = Fernet(storage.get_or_create_secret("backend_link_key") + "=")
         self._allowed_redirect_patterns = config.auth.allowed_client_redirect_uris
         self.cimd_manager = CIMDClientManager(
             enable_cimd=True,
@@ -191,7 +195,40 @@ class GatewayOAuthProvider(OAuthProvider):
             "scopes": txn.get("scopes") or [],
         }
 
-    def complete_authorization(self, txn_id: str, *, subject: str, approve: bool) -> str:
+    def enabled_backends(self) -> list[str]:
+        return [name for name, backend in self.config.backends.items() if backend.enabled]
+
+    def allowed_backends(self, subject: str, client_id: str) -> set[str]:
+        selected = self.storage.get_allowed_backends(subject, client_id)
+        enabled = set(self.enabled_backends())
+        return enabled if selected is None else enabled.intersection(selected)
+
+    def selection_info(self, subject: str, client_id: str) -> dict[str, list[str]]:
+        return {
+            "backends": self.enabled_backends(),
+            "selected_backends": sorted(self.allowed_backends(subject, client_id)),
+        }
+
+    def save_selection(self, subject: str, client_id: str, names: list[str]) -> None:
+        if set(names).difference(self.enabled_backends()):
+            raise ValueError("Unknown or disabled backend")
+        self.storage.set_allowed_backends(subject, client_id, names)
+
+    def management_url(self, subject: str, client_id: str) -> str:
+        payload = json.dumps([subject, client_id]).encode()
+        grant = self._links.encrypt(payload).decode()
+        return f"{self.config.server.public_url}/ui/client?grant={grant}"
+
+    def management_client(self, subject: str, grant: str) -> str | None:
+        try:
+            owner, client_id = json.loads(self._links.decrypt(grant, ttl=900))
+        except InvalidToken:
+            return None
+        return client_id if owner == subject else None
+
+    def complete_authorization(
+        self, txn_id: str, *, subject: str, approve: bool, selected_backends: list[str] | None = None
+    ) -> str:
         """Finish a parked authorization request; returns the redirect URL.
 
         Called by the consent endpoint after the user authenticated and made a
@@ -202,6 +239,11 @@ class GatewayOAuthProvider(OAuthProvider):
             raise AuthorizeError(
                 error="invalid_request", error_description="Unknown or expired transaction"
             )
+        if approve:
+            # An older UI may omit the selection. Never widen an existing grant.
+            if selected_backends is None:
+                selected_backends = sorted(self.allowed_backends(subject, txn["client_id"]))
+            self.save_selection(subject, txn["client_id"], selected_backends)
         self.storage.delete_txn(txn_id)
 
         if not approve:

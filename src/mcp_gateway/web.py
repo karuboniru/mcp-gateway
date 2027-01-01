@@ -35,6 +35,12 @@ class LoginRequest(BaseModel):
 class ConsentRequest(BaseModel):
     txn_id: str
     approve: bool
+    selected_backends: list[str] | None = None
+
+
+class ClientSelection(BaseModel):
+    grant: str
+    selected_backends: list[str]
 
 
 def _session_user(request: Request) -> str | None:
@@ -69,11 +75,16 @@ def build_auth_router() -> APIRouter:
         return {"username": _session_user(request)}
 
     @router.get("/txn/{txn_id}")
-    async def get_txn(txn_id: str, request: Request):
+    async def get_txn(txn_id: str, request: Request, response: Response):
+        response.headers["Cache-Control"] = "no-store"
         info = get_state(request).oauth_provider.describe_txn(txn_id)
         if info is None:
             raise HTTPException(status_code=404, detail="Unknown or expired authorization request")
         info["username"] = _session_user(request)
+        if info["username"] is not None:
+            info.update(
+                get_state(request).oauth_provider.selection_info(info["username"], info["client_id"])
+            )
         return info
 
     @router.post("/login")
@@ -119,11 +130,42 @@ def build_auth_router() -> APIRouter:
         provider = get_state(request).oauth_provider
         try:
             redirect_to = provider.complete_authorization(
-                body.txn_id, subject=user, approve=body.approve
+                body.txn_id,
+                subject=user,
+                approve=body.approve,
+                selected_backends=body.selected_backends,
             )
         except Exception as exc:  # AuthorizeError or expired txn
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"redirect_to": redirect_to}
+
+    def resolve_client(request: Request, grant: str) -> tuple[str, str]:
+        user = _require_session(request)
+        client_id = get_state(request).oauth_provider.management_client(user, grant)
+        if not client_id:
+            raise HTTPException(status_code=404, detail="Invalid or expired management link")
+        return user, client_id
+
+    @router.get("/client")
+    async def client_selection(request: Request, grant: str, response: Response):
+        user, client_id = resolve_client(request, grant)
+        provider = get_state(request).oauth_provider
+        record = provider.storage.get_client(client_id) or {}
+        response.headers["Cache-Control"] = "no-store"
+        return {
+            "client_id": client_id,
+            "client_name": record.get("client_name"),
+            **provider.selection_info(user, client_id),
+        }
+
+    @router.post("/client")
+    async def update_selection(request: Request, body: ClientSelection):
+        user, client_id = resolve_client(request, body.grant)
+        try:
+            get_state(request).oauth_provider.save_selection(user, client_id, body.selected_backends)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"ok": True}
 
     @router.get("/backends")
     async def backends(request: Request):
