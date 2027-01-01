@@ -25,8 +25,10 @@ from fastmcp.server.dependencies import fastmcp_request_ctx, get_access_token, g
 from fastmcp.server.middleware import Middleware
 from fastmcp.server.providers import Provider
 from fastmcp.skills.extension import SkillsExtension
+from fastmcp.tools.base import ToolResult
 from mcp.types import DiscoverResult, Icon, ToolAnnotations
 
+from mcp_gateway.approvals import Approvals
 from mcp_gateway.config import GatewayConfig
 from mcp_gateway.diagnostics import strip_query
 from mcp_gateway.oauth_server import GatewayOAuthProvider
@@ -100,6 +102,8 @@ class _GatewayServer(FastMCP):
     namespace routing also covers overlapping names, hashed tools, and cached
     proxy component metadata.
     """
+
+    approvals: Approvals
 
     def __init__(self, *, auth: GatewayOAuthProvider, **kwargs):
         self._policy = auth
@@ -254,7 +258,9 @@ def build_gateway(
             "Aggregating gateway in front of multiple backend MCP servers. "
             "Tools are namespaced by backend name (e.g. github_create_issue). "
             "Use gateway_status to inspect the backends shared with this client. "
-            "Use gateway_manage_backends to get a link for changing that selection."
+            "Use gateway_manage_backends to get a link for changing that selection. "
+            "If a tool returns a browser approval link, show it to the user and wait. "
+            "Use gateway_approval_result to collect the outcome without repeating the action."
         ),
         icons=_server_icons(),
         auth=provider,
@@ -300,6 +306,18 @@ def build_gateway(
     def gateway_manage_backends() -> str:
         """Get the URL where the signed-in user can change which backends this client can use."""
         return provider.management_url(*_caller())
+
+    mcp.approvals = Approvals(provider, clients, _caller)
+    mcp.add_middleware(mcp.approvals)
+
+    @mcp.tool(
+        name="gateway_approval_result",
+        output_schema=None,
+        annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False),
+    )
+    async def gateway_approval_result(approval_id: str) -> ToolResult:
+        """Retrieve an earlier browser approval's result or next link without repeating the action."""
+        return await mcp.approvals.collect(approval_id)
 
     # Register before startup even when the first backend will be added via the UI.
     mcp.add_extension(SkillsExtension())

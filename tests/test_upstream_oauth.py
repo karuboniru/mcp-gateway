@@ -126,7 +126,7 @@ async def test_mcp_traffic_never_starts_interactive_flow(two_gateways):
     async with client:
         names = sorted(t.name for t in await client.list_tools())
         # The unconnected backend contributes nothing but the gateway still works.
-        assert names == ["gateway_manage_backends", "gateway_status"]
+        assert names == ["gateway_approval_result", "gateway_manage_backends", "gateway_status"]
 
 
 async def test_disconnect_removes_credentials(two_gateways):

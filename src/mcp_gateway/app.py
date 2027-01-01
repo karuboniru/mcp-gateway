@@ -111,7 +111,10 @@ def create_app(config: GatewayConfig | str) -> FastAPI:
         purge_task = asyncio.create_task(_purge_loop())
         logger.info("MCP Gateway ready at %s", config.server.public_url)
         async with mcp_app.lifespan(mcp_app):
-            yield
+            try:
+                yield
+            finally:
+                await mcp.approvals.close()
         purge_task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await purge_task
@@ -127,6 +130,7 @@ def create_app(config: GatewayConfig | str) -> FastAPI:
     # attribute set below (and every `get_state(request)` read in web.py) is
     # type-checked and IDE-navigable instead of resolving to Any.
     app.state = GatewayState()
+    app.state.approvals = mcp.approvals
     app.state.config = config
     app.state.storage = storage
     app.state.oauth_provider = provider

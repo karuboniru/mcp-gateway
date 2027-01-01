@@ -175,6 +175,7 @@ class BackendAdmin:
                 self.server.set_backend(name, previous)
                 raise
         self.records = records
+        state.approvals.invalidate(name)
         if backend:
             state.config.backends[name] = backend
         else:

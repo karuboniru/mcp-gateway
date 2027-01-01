@@ -79,7 +79,7 @@ async def test_backend_access_changes_during_an_mcp_connection(run_server, mode)
         extensions=[SkillsClientExtension()] if mode == "auto" else [],
     )
     skill = "skill://teams_ops/guide/SKILL.md"
-    management_tools = {"gateway_status", "gateway_manage_backends"}
+    management_tools = {"gateway_approval_result", "gateway_status", "gateway_manage_backends"}
     storage = app.state.storage
     storage.set_allowed_backends("admin", client_id, ["teams_ops"])
     async with client:

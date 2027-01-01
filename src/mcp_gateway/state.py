@@ -17,6 +17,7 @@ if TYPE_CHECKING:
     from fastmcp import Client
     from starlette.requests import Request
 
+    from mcp_gateway.approvals import Approvals
     from mcp_gateway.backend_admin import BackendAdmin
     from mcp_gateway.config import GatewayConfig
     from mcp_gateway.oauth_server import GatewayOAuthProvider
@@ -29,6 +30,7 @@ if TYPE_CHECKING:
 class GatewayState(State):
     """Attributes stored on ``app.state`` by :func:`mcp_gateway.app.create_app`."""
 
+    approvals: Approvals
     config: GatewayConfig
     storage: Storage
     oauth_provider: GatewayOAuthProvider

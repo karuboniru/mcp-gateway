@@ -27,6 +27,7 @@ import logging
 import time
 from collections.abc import AsyncIterator
 from dataclasses import replace
+from functools import partial
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
@@ -35,7 +36,7 @@ from fastmcp import Client
 from fastmcp.client.transports import StreamableHttpTransport
 from fastmcp.client.transports.base import TransportOptions
 from fastmcp.skills import SkillsClientExtension
-from mcp import ClientSession
+from mcp import ClientSession, types
 from mcp.client.auth import OAuthClientProvider, TokenStorage
 from mcp.shared.auth import (
     AuthorizationCodeResult,
@@ -49,6 +50,7 @@ from pydantic import AnyUrl
 
 from mcp_gateway import diagnostics
 from mcp_gateway.config import BackendConfig, GatewayConfig
+from mcp_gateway.form_client import FormRelay
 from mcp_gateway.storage import Storage
 
 logger = logging.getLogger(__name__)
@@ -80,14 +82,28 @@ class NoForwardStreamableHttpTransport(StreamableHttpTransport):
     here.
     """
 
+    def __init__(self, *args: Any, backend_name: str | None = None, **kwargs: Any):
+        super().__init__(*args, **kwargs)
+        self.backend_name = backend_name
+
     @contextlib.asynccontextmanager
     async def connect_session(
         self, *, transport_options: TransportOptions | None = None, **session_kwargs: Any
     ) -> AsyncIterator[ClientSession]:
         options = replace(transport_options or TransportOptions(), forward_incoming_headers=False)
+        relay = FormRelay(self.backend_name) if self.backend_name is not None else None
+        if relay is not None:
+            session_kwargs.update(
+                elicitation_callback=relay.elicit,
+                elicitation_capabilities=types.ElicitationCapability(
+                    form=types.FormElicitationCapability()
+                ),
+            )
         async with super().connect_session(
             transport_options=options, **session_kwargs
         ) as session:
+            if relay is not None:
+                session.call_tool = partial(relay.call_tool, session.call_tool)
             yield session
 
 
@@ -416,6 +432,7 @@ class BackendManager:
         )
         transport = NoForwardStreamableHttpTransport(
             backend.url,
+            backend_name=name,
             headers=headers or None,
             auth=auth,
             # The SDK default client, plus a hook that records HTTP exchanges

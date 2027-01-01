@@ -19,6 +19,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from pydantic import BaseModel
 
+from mcp_gateway.approvals import Decision
 from mcp_gateway.state import get_state
 from mcp_gateway.upstream import ConnectSuperseded
 from mcp_gateway.users import SESSION_COOKIE, verify_user
@@ -72,6 +73,15 @@ def _error_message(exc: Exception) -> str:
 
 def build_auth_router() -> APIRouter:
     router = APIRouter(prefix="/auth/api")
+
+    @router.get("/approval")
+    async def approval(request: Request, id: str):
+        return get_state(request).approvals.details(_require_session(request), id)
+
+    @router.post("/approval")
+    async def decide(request: Request, body: Decision):
+        get_state(request).approvals.decide(_require_session(request), body)
+        return {"ok": True}
 
     @router.get("/me")
     async def me(request: Request):
@@ -167,6 +177,7 @@ def build_auth_router() -> APIRouter:
         user, client_id = resolve_client(request, body.grant)
         try:
             get_state(request).oauth_provider.save_selection(user, client_id, body.selected_backends)
+            get_state(request).approvals.prune((user, client_id))
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"ok": True}
@@ -179,6 +190,7 @@ def build_auth_router() -> APIRouter:
         if name not in state.config.backends:
             raise HTTPException(status_code=404, detail="Unknown backend")
         logger.info("User %r requested disconnect of backend %r", user, name)
+        state.approvals.invalidate(name)
         manager.disconnect(name)
         return {"ok": True}
 
@@ -234,6 +246,7 @@ def build_oauth_router() -> APIRouter:
             raise HTTPException(status_code=404, detail="Unknown or disabled backend")
         logger.info("User %r requested connect of backend %r", user, name)
         try:
+            state.approvals.invalidate(name)
             authorize_url = await manager.start_connect(name, clients[name])
         except ConnectSuperseded as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
