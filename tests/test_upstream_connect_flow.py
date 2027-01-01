@@ -443,3 +443,69 @@ async def test_google_calendar_discovery(
     await restarted._initialize()
     assert restarted.context.auth_server_url == issuer
     assert str((await restarted._refresh_token()).url) == token_url
+
+
+async def test_replace_during_discovery_releases_waiter_and_rolls_back_on_failure(
+    storage, monkeypatch
+):
+    from tests.conftest import gateway_config
+
+    config = gateway_config(8000, {"up": {"url": SERVER_URL, "auth": {"type": "oauth"}}})
+    manager = upstream.BackendManager(config, storage)
+    client = manager.build_client("up", config.backends["up"])
+    started = asyncio.Event()
+    stopped = asyncio.Event()
+
+    async def discover(provider):
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.set()
+
+    monkeypatch.setattr(upstream, "_drive_interactive_reauth", discover)
+    waiting = asyncio.create_task(manager.start_connect("up", client))
+    await asyncio.wait_for(started.wait(), 2)
+    provider = manager._oauth_providers["up"]
+    with pytest.raises(OSError), manager.replacing_provider("up"):
+        manager.build_client("up", config.backends["up"])
+        raise OSError("Failed to save")
+    assert manager._oauth_providers["up"] is provider
+    assert not waiting.done()
+
+    with manager.replacing_provider("up"):
+        manager.build_client("up", config.backends["up"])
+    with pytest.raises(upstream.ConnectSuperseded):
+        await asyncio.wait_for(waiting, 2)
+    await asyncio.wait_for(stopped.wait(), 2)
+    assert not manager._flows_by_backend
+
+
+async def test_cancel_during_token_exchange_does_not_detach_replacement(storage, monkeypatch):
+    from tests.conftest import gateway_config
+
+    config = gateway_config(8000, {"up": {"url": SERVER_URL, "auth": {"type": "oauth"}}})
+    manager = upstream.BackendManager(config, storage)
+    client = manager.build_client("up", config.backends["up"])
+    exchanging = asyncio.Event()
+    states = iter(["first", "second"])
+
+    async def authorize(provider):
+        await provider.context.redirect_handler(f"https://idp.example/?state={next(states)}")
+        await provider.context.callback_handler()
+        exchanging.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(upstream, "_drive_interactive_reauth", authorize)
+    await manager.start_connect("up", client)
+    assert manager.deliver_callback("code", "first") == "up"
+    waiter = asyncio.create_task(manager.wait_connect_result("up"))
+    await asyncio.wait_for(exchanging.wait(), 2)
+    manager.cancel_connect("up")
+    try:
+        assert "state=second" in await manager.start_connect("up", client)
+        assert "cancelled" in await asyncio.wait_for(waiter, 2)
+        assert manager.deliver_callback("stale", "first") is None
+        assert manager.deliver_callback("new", "second") == "up"
+    finally:
+        manager.cancel_connect("up")

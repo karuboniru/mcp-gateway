@@ -360,6 +360,10 @@ async def _drive_interactive_reauth(provider: OAuthClientProvider) -> None:
         await http.get(provider.context.server_url)
 
 
+class ConnectSuperseded(Exception):
+    """An operator replaced or cancelled the pending connection."""
+
+
 class ConnectFlow:
     """State for one interactive backend authorization flow."""
 
@@ -508,7 +512,7 @@ class BackendManager:
     def _make_redirect_handler(self, backend: str):
         async def redirect_handler(authorization_url: str) -> None:
             flow = self._flows_by_backend.get(backend)
-            if flow is None or flow.authorize_url.done():
+            if flow is None or flow.task is not asyncio.current_task() or flow.authorize_url.done():
                 # OAuth flow triggered outside an interactive connect session
                 # (e.g. plain MCP traffic hitting an unconnected backend).
                 raise NotConnectedError(
@@ -527,7 +531,7 @@ class BackendManager:
     def _make_callback_handler(self, backend: str):
         async def callback_handler() -> AuthorizationCodeResult:
             flow = self._flows_by_backend.get(backend)
-            if flow is None:
+            if flow is None or flow.task is not asyncio.current_task():
                 raise NotConnectedError(f"No active connect flow for backend '{backend}'")
             return await asyncio.wait_for(flow.callback, timeout=CONNECT_FLOW_TIMEOUT_SECONDS)
 
@@ -547,22 +551,9 @@ class BackendManager:
         if backend is None or backend.auth.type != "oauth":
             raise ValueError(f"Backend '{name}' is not an OAuth backend")
 
-        old_flow = self._flows_by_backend.pop(name, None)
-        if old_flow is not None:
-            if old_flow.state:
-                self._flows_by_state.pop(old_flow.state, None)
-            if old_flow.task is not None and not old_flow.task.done():
-                # The old flow's background task holds this backend's OAuth
-                # provider lock for its whole lifetime (up to
-                # CONNECT_FLOW_TIMEOUT_SECONDS). Cancel and wait for it to
-                # actually unwind before starting a new attempt, or the new
-                # attempt would silently queue behind that lock and time out
-                # without ever sending a request.
-                logger.debug("Backend %s: cancelling stale connect flow task", name)
-                old_flow.task.cancel()
-                with contextlib.suppress(asyncio.CancelledError, Exception):
-                    await old_flow.task
-
+        # Detach the old flow and register its replacement without yielding.
+        # The provider lock serializes discovery while the old task unwinds.
+        self.cancel_connect(name)
         flow = ConnectFlow(name)
         self._flows_by_backend[name] = flow
         provider = self._build_oauth_provider(name, backend)
@@ -583,7 +574,8 @@ class BackendManager:
                 async with client:
                     await probe_backend(client)
                 logger.info("Backend %s: OAuth connect flow succeeded", name)
-                flow.done.set_result(None)
+                if not flow.done.done():
+                    flow.done.set_result(None)
             except Exception as exc:  # noqa: BLE001 - report to the waiting UI
                 logger.warning("Backend %s: OAuth connect flow failed: %s", name, exc)
                 if not flow.done.done():
@@ -595,7 +587,10 @@ class BackendManager:
 
         flow.task = asyncio.create_task(drive())
         try:
-            return await asyncio.wait_for(flow.authorize_url, timeout=60)
+            url = await asyncio.wait_for(flow.authorize_url, timeout=60)
+            if self._flows_by_backend.get(name) is not flow:
+                raise ConnectSuperseded("Authorization was cancelled")
+            return url
         except TimeoutError:
             flow.task.cancel()
             raise TimeoutError(
@@ -644,24 +639,48 @@ class BackendManager:
             if flow.task is not None:
                 flow.task.cancel()
         finally:
-            self._flows_by_backend.pop(name, None)
-            if flow.state:
-                self._flows_by_state.pop(flow.state, None)
+            self._detach_flow(flow)
         return result
 
-    def has_pending_connect(self, name: str) -> bool:
-        flow = self._flows_by_backend.get(name)
-        return bool(flow and flow.task and not flow.task.done())
+    def _detach_flow(self, flow: ConnectFlow) -> None:
+        # A callback waiter may finish after a same-name replacement started.
+        if self._flows_by_backend.get(flow.backend) is flow:
+            del self._flows_by_backend[flow.backend]
+        if flow.state and self._flows_by_state.get(flow.state) is flow:
+            del self._flows_by_state[flow.state]
 
-    def forget_provider(self, name: str) -> None:
-        self._oauth_providers.pop(name, None)
-        flow = self._flows_by_backend.pop(name, None)
-        if flow and flow.state:
-            self._flows_by_state.pop(flow.state, None)
+    def cancel_connect(self, name: str) -> None:
+        """Invalidate the callback immediately and release both possible HTTP waiters."""
+        flow = self._flows_by_backend.get(name)
+        if flow is None:
+            return
+        self._detach_flow(flow)
+        if flow.task and not flow.task.done():
+            flow.task.cancel()
+        flow.callback.cancel()
+        if not flow.authorize_url.done():
+            flow.authorize_url.set_exception(ConnectSuperseded("Authorization was cancelled"))
+        if not flow.done.done():
+            flow.done.set_result("Authorization was cancelled")
+
+    @contextlib.contextmanager
+    def replacing_provider(self, name: str):
+        """Keep a pending login usable if staging or saving the replacement fails."""
+        previous = self._oauth_providers.pop(name, None)
+        try:
+            yield
+        except Exception:
+            self._oauth_providers.pop(name, None)
+            if previous is not None:
+                self._oauth_providers[name] = previous
+            raise
+        else:
+            self.cancel_connect(name)
 
     def disconnect(self, name: str) -> None:
         """Drop stored upstream credentials for a backend."""
         logger.info("Backend %s: disconnecting (dropping stored upstream credentials)", name)
+        self.cancel_connect(name)
         self.storage.delete_upstream(self.config.backends[name]._credential_key or name)
         provider = self._oauth_providers.get(name)
         if provider is not None:

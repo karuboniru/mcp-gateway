@@ -20,6 +20,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Stre
 from pydantic import BaseModel
 
 from mcp_gateway.state import get_state
+from mcp_gateway.upstream import ConnectSuperseded
 from mcp_gateway.users import SESSION_COOKIE, verify_user
 
 logger = logging.getLogger(__name__)
@@ -234,6 +235,8 @@ def build_oauth_router() -> APIRouter:
         logger.info("User %r requested connect of backend %r", user, name)
         try:
             authorize_url = await manager.start_connect(name, clients[name])
+        except ConnectSuperseded as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except Exception as exc:
             logger.exception("Connect flow for backend %s failed to start", name)
             raise HTTPException(
